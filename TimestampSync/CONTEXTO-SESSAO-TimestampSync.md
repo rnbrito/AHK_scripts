@@ -1,6 +1,6 @@
 # TimestampSync — contexto para continuar em uma nova sessão
 
-Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.1-20261030.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
+Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.2-20261030.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
 
 > Instrução ao Claude: este documento resume uma sessão anterior longa. Continue o trabalho a partir daqui, respondendo em português do Brasil. O script anexado é a fonte da verdade: o cabeçalho dele lista todas as funcionalidades implementadas.
 
@@ -10,7 +10,7 @@ Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no 
 
 Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele copia as datas de **modificação** e de **criação** dos arquivos de uma árvore de origem para uma árvore de destino com estrutura equivalente.
 
-- **Versão atual:** 1.15.1, de 2026-10-30 (`TimestampSync-1.15.1-20261030.ahk`).
+- **Versão atual:** 1.15.2, de 2026-10-30 (`TimestampSync-1.15.2-20261030.ahk`).
 - **Pasta do projeto no PC:** `D:\downloads\TimestampSync`, com uma cópia em `D:\desktop\TimestampSync`.
 - **Outros arquivos:**
   - todas as versões anteriores, da 1.7.1 em diante;
@@ -157,7 +157,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - O Claude não consegue rodar nem testar o script.
 - Ele pode ler, explicar e editar o arquivo anexado e devolver uma nova versão para você baixar.
 
-## 5. Últimos pedidos atendidos (1.12.0 → 1.15.1)
+## 5. Últimos pedidos atendidos (1.12.0 → 1.15.2)
 
 **1.12.0**
 - Linhas da grade com fundo alternado.
@@ -195,4 +195,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 **1.15.1**
 - Botões de troca com os símbolos ⇅ (pastas) e ⇄ (tamanhos), mais legíveis.
 
-**Pendências:** testar a 1.15.1 no PC (não foi validada com o AutoHotkey).
+**1.15.2**
+- Setas dos botões de troca em fonte maior (12) e negrito.
+
+**Pendências:** testar a 1.15.2 no PC (não foi validada com o AutoHotkey).
