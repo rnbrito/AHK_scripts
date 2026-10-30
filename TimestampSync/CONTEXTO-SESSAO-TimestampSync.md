@@ -1,6 +1,6 @@
 # TimestampSync — contexto para continuar em uma nova sessão
 
-Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.13.0-20261018.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
+Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.2-20261030.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
 
 > Instrução ao Claude: este documento resume uma sessão anterior longa. Continue o trabalho a partir daqui, respondendo em português do Brasil. O script anexado é a fonte da verdade: o cabeçalho dele lista todas as funcionalidades implementadas.
 
@@ -10,7 +10,7 @@ Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no 
 
 Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele copia as datas de **modificação** e de **criação** dos arquivos de uma árvore de origem para uma árvore de destino com estrutura equivalente.
 
-- **Versão atual:** 1.13.0, de 2026-10-18 (`TimestampSync-1.13.0-20261018.ahk`).
+- **Versão atual:** 1.15.2, de 2026-10-30 (`TimestampSync-1.15.2-20261030.ahk`).
 - **Pasta do projeto no PC:** `D:\downloads\TimestampSync`, com uma cópia em `D:\desktop\TimestampSync`.
 - **Outros arquivos:**
   - todas as versões anteriores, da 1.7.1 em diante;
@@ -23,7 +23,8 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 **Varredura e comparação**
 - Varre a origem recursivamente e monta uma listagem com caminho relativo, tamanho, data de modificação e data de criação (frações de segundo preservadas). A listagem pode ser exportada e carregada depois.
 - Compara a listagem com o destino e mostra o resultado em uma grade preenchida ao vivo.
-- Na grade, cada linha tem uma caixa de marcação; as datas são aplicadas só às linhas marcadas.
+- Filtro de tamanho (mín./máx., inclusivos, como no FastCopy): só os arquivos dentro da faixa são comparados. Aceita bytes ou sufixos k, m, g, t, p (exibidos em minúsculas; separador de milhar só quando o campo não está em foco), conforme o sistema de unidades escolhido; os botões ▲▼ trocam o múltiplo mantendo o valor exato, só quando o resultado é inteiro, décimo ou quarto exato (0,1, 0,2, 0,25, 0,3…; sem arredondar; senão não fazem nada). Ex.: 1,3g ▼ dá 1.331,2m no binário e 1.300m no SI. Mudar o filtro depois de comparar atualiza a grade sem varrer de novo (só compara os arquivos que entraram na faixa e nunca foram comparados).
+- Na grade, cada linha tem uma caixa de marcação; as datas são aplicadas só às linhas marcadas. O botão "Alternar selecionadas" inverte a marcação das linhas selecionadas.
 - Caminhos longos são tratados com os prefixos `\\?\` e `\\?\UNC\`.
 - Opção de seguir symlinks e junctions (desligada por padrão). As datas são sempre gravadas no próprio link, nunca no alvo.
 
@@ -44,6 +45,7 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 
 **Verificação de conteúdo**
 - Compara os 512 bytes iniciais, os finais e os do meio; só calcula o hash (SHA-256 ou SHA-512) se esses blocos forem iguais.
+- Verifica do menor arquivo para o maior (a grade mantém a ordem da listagem).
 - Mostra o progresso como "arquivo X de Y".
 
 **Hardlinks** (só são verificados nos arquivos com datas diferentes), com três modos:
@@ -72,7 +74,7 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 
 **Caminhos**
 - Podem vir da linha de comando (posicionais, ou `/src` e `/dst`) ou de arrastar e soltar duas pastas.
-- Um botão ↑↓ troca origem e destino.
+- Um botão ⇅ troca origem e destino.
 - Os campos têm autocompletar e ficam desativados durante a varredura.
 
 **Outros**
@@ -120,7 +122,7 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 
 ## 4. Notas técnicas úteis
 
-**Colunas da grade (1.13.0)**
+**Colunas da grade (1.13.0, iguais na 1.14.0)**
 
 | Coluna | Conteúdo |
 |---|---|
@@ -140,7 +142,8 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as colunas ocultas de ordenação usam "Float".
 
 **Funções centrais**
-- Comparação e resultados: `fDoScan`, `fDoCompare`, `fEvaluate`, `faRowFields`.
+- Comparação e resultados: `fDoScan`, `fDoCompare`, `foCompareBatch`, `fEvaluate`, `faRowFields`.
+- Filtro de tamanho: `foParseSize`, `foReadSizeFilter`, `fStepSizeField`, `fOnSizeFilterChanged`, `fRefreshSizeFilter`, `fRebuildGrid`.
 - Grade: `fApplyColumnLayout`, `fFitColumn`, `fOnGridColumnClick`, `fOnGridCustomDraw`.
 - Aplicação e hardlinks: `fDoApply`, `fsSetTimes`, `fsBreakHardlink`.
 - Botões e estado: `fUpdateButtonStates`, `fSaveState`/`fRestoreState`, `fParseCommandLine`.
@@ -154,7 +157,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - O Claude não consegue rodar nem testar o script.
 - Ele pode ler, explicar e editar o arquivo anexado e devolver uma nova versão para você baixar.
 
-## 5. Últimos pedidos atendidos (1.12.0 → 1.13.0)
+## 5. Últimos pedidos atendidos (1.12.0 → 1.15.2)
 
 **1.12.0**
 - Linhas da grade com fundo alternado.
@@ -168,4 +171,31 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - A coluna de tamanho ordena pelo valor real, inclusive acima de 2 GiB.
 - A coluna de notas ordena pela diferença de data com sinal.
 
-**Pendências:** nenhuma.
+**1.14.0**
+- Filtro de tamanho mín./máx. com sufixos e botões ▲▼, aplicado sem nova varredura.
+- Botão "Alternar selecionadas".
+- Verificação de conteúdo do menor para o maior arquivo.
+
+**1.14.1**
+- Os botões ▲▼ só agem quando o novo número é inteiro ou quarto exato (antes arredondavam: 1G ▲ virava 0,25T).
+
+**1.14.2**
+- A regra dos botões ▲▼ passou de quartos exatos para décimos exatos (0,1 a 0,9).
+
+**1.14.3**
+- Regra dos botões ▲▼: décimos ou quartos exatos.
+- Múltiplos exibidos em minúsculas e números com separador de milhar (também aceito ao digitar).
+
+**1.14.4**
+- O separador de milhar sai quando o campo de tamanho ganha foco e volta quando perde.
+
+**1.15.0**
+- Botão "⇄" entre os campos de tamanho: passa o valor para o outro campo; ativo só com exatamente um campo preenchido.
+
+**1.15.1**
+- Botões de troca com os símbolos ⇅ (pastas) e ⇄ (tamanhos), mais legíveis.
+
+**1.15.2**
+- Setas dos botões de troca em fonte maior (12) e negrito.
+
+**Pendências:** testar a 1.15.2 no PC (não foi validada com o AutoHotkey).
