@@ -51,15 +51,16 @@
 ;    * Units are binary (1 KB = 1024 bytes), like FreeFileSync.
 ;
 ;  Finding the fields (settings below):
-;    * Automatic (default): the unit lists are the combo boxes whose items
+;    * Automatic: the unit lists are the combo boxes whose items
 ;      include "KB" and "MB"; each size field is the Edit control right above
 ;      its unit list. The first pair (top to bottom, then left to right) is the
 ;      minimum, the second the maximum. The unit of each item is taken from its
 ;      text (KB, MB, GB...; the plain item just before "KB" is Byte; anything
 ;      else, like "(None)", means no limit), so it does not depend on the
 ;      language of FreeFileSync.
-;    * Fixed: when the four ClassNN settings are filled in (as shown by Window
-;      Spy), those controls are used instead.
+;    * Fixed: the four ClassNN settings (Window Spy: Edit8 + ComboBox1 for the
+;      minimum, Edit9 + ComboBox2 for the maximum) are tried first; automatic
+;      detection is used when they are not found or are not size fields.
 ;    * Diagnosis: with a FreeFileSync window active, press Ctrl+Alt+F12
 ;      (sDiagnoseHotkey). A window lists the window, the Edit / ComboBox /
 ;      spin controls with ClassNN, position and items, and what the script
@@ -77,11 +78,12 @@ sNumberStyle := "us"              ; numbers shown: "us" 1,234 / "eu" 1.234
 lRunAsAdmin := true               ; restart elevated through UAC at start (needed for an elevated FreeFileSync)
 aFfsWindows := ["ahk_exe FreeFileSync_x64.exe", "ahk_exe FreeFileSync_Win32.exe"
     , "ahk_exe FreeFileSync_ARM64.exe", "ahk_exe FreeFileSync.exe"]   ; FreeFileSync windows (Window Spy)
-; fixed controls (Window Spy ClassNN); leave all four empty for automatic detection
-sMinEditClassNN := ""             ; e.g. "Edit5"     - minimum size field
-sMinUnitClassNN := ""             ; e.g. "ComboBox3" - unit list below it
-sMaxEditClassNN := ""             ; e.g. "Edit6"     - maximum size field
-sMaxUnitClassNN := ""             ; e.g. "ComboBox4" - unit list below it
+; fixed controls (Window Spy ClassNN, "Synchronization Settings" dialog, ahk_class #32770); tried first,
+; automatic detection when they are not found or are not size fields; all four empty = automatic only
+sMinEditClassNN := "Edit8"        ; minimum size field
+sMinUnitClassNN := "ComboBox1"    ; unit list below it
+sMaxEditClassNN := "Edit9"        ; maximum size field
+sMaxUnitClassNN := "ComboBox2"    ; unit list below it
 iMaxEditGap := 80                 ; automatic: largest distance (px) between a size field and the unit list below it
 aDeltaButtons := [-1000, -100, -25, 25, 100, 1000]   ; ± buttons, in hundredths (-1000 = "-10", 25 = "+0.25")
 iMaxFieldNumber := 2147483647     ; largest number written in a size field
@@ -239,8 +241,8 @@ foWindowFields(pwWindow) {
 ;   poField - {wEdit, wUnit, aUnits}.
 flFieldAlive(poField) => DllCall("IsWindow", "Ptr", poField.wEdit) && DllCall("IsWindow", "Ptr", poField.wUnit)
 
-; Finds the two size fields of a window: by the ClassNN settings when all four are filled in, otherwise
-; automatically (the unit lists are the combo boxes with KB and MB items; each field is the Edit right above
+; Finds the two size fields of a window: by the ClassNN settings when all four are filled in and they are
+; size fields, otherwise automatically (the unit lists are the combo boxes with KB and MB items; each field is the Edit right above
 ; its list). Returns {oMin, oMax} or 0.
 ;   pwWindow - window handle.
 foFindFields(pwWindow) {
@@ -251,7 +253,6 @@ foFindFields(pwWindow) {
             if (oMin && oMax)
                 return {oMin: oMin, oMax: oMax}
         }
-        return 0
     }
     aPairs := faDetectPairs(pwWindow)
     return aPairs.Length = 2 ? {oMin: aPairs[1], oMax: aPairs[2]} : 0
