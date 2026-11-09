@@ -1,0 +1,664 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Force
+; =============================================================================
+;  FreeFileSyncSizeButtons — adds the TimestampSync / FastCopySizeButtons size
+;  buttons to the file size filter of a running FreeFileSync, without changing
+;  FreeFileSync's own window.
+;
+;  Version 1.1.0 — 2026-11-09
+;
+;  How it works:
+;    * Runs in the background (tray icon "FreeFileSync size buttons"; right-
+;      click it to exit). By default it restarts itself as administrator through
+;      UAC, so it can also change the fields of a FreeFileSync that runs
+;      elevated. If the UAC prompt is declined, it keeps running without
+;      elevation, which is enough when FreeFileSync is not elevated either.
+;    * In FreeFileSync's filter settings each size limit ("Minimum" and
+;      "Maximum") is a whole-number field (a spin box) with a unit list right
+;      below it ("(None)", "Byte", "KB", "MB"). The value is the number in the
+;      field times the unit chosen in the list; "(None)" means no limit (and
+;      FreeFileSync disables the field).
+;    * Every 100 ms it checks whether the active window belongs to FreeFileSync
+;      and whether the keyboard focus is in one of the two size fields or in
+;      one of the two unit lists. While it is, a small floating bar is shown
+;      right BELOW the unit list of that field, temporarily covering whatever
+;      is there; it disappears as soon as the focus leaves the size controls,
+;      FreeFileSync loses the focus or the unit list is opened (the bar would
+;      cover it). The bar never takes the focus
+;      away from FreeFileSync (WS_EX_NOACTIVATE).
+;    * The field only takes whole numbers, so every button result is written as
+;      a whole number: when the result has decimals in the current unit, the
+;      unit goes down until the number is whole (1 MB /2 → 512 KB). A result
+;      that is not a whole number of bytes is not possible, so the button has
+;      no effect. The fraction buttons are the exception (see below).
+;    * Bar contents:
+;        ▲ / ▼  move the value one unit up (Byte → KB → MB) or down, keeping
+;               exactly the same size, only when the new number is whole;
+;               otherwise the button has no effect (1536 KB ▲ → nothing,
+;               2048 KB ▲ → 2 MB, 2 MB ▼ → 2048 KB).
+;        -10 -1 +1 +10   (whole values in aDeltaButtons, settings below)
+;               add to or subtract from the number in the current unit
+;               (10 MB +1 → 11 MB); no effect when the result would be
+;               negative.
+;        -0.25 -0.1 +0.1 +0.25   (fractions in aDeltaButtons)
+;               work in the next larger unit, since the FreeFileSync field has
+;               no decimals: with KB chosen, +0.1 means +0.1 MB; with Byte,
+;               +0.1 KB; with MB (the largest unit in the list), +0.1 MB, the
+;               result going to KB. The value moves to the next multiple of
+;               the fraction in that larger unit (the next tenth or quarter,
+;               not just "plus 0.1"), and is written as the nearest whole
+;               number in the field: 512 KB (0.5 MB) +0.1 → 614 KB (0.6 MB,
+;               614.4 KB), +0.1 again → 717 KB (0.7 MB), 500 KB +0.1 → 512 KB
+;               (0.5 MB), 1946 KB +0.1 → 2048 KB (2 MB), 1 MB +0.1 → 1126 KB
+;               (1.1 MB). A value within half a unit of a multiple counts as
+;               that multiple, so the rounding never makes a step skip or
+;               repeat.
+;        /2 x2  halve or double the value (3 MB /2 → 1536 KB).
+;        ⇄      moves the value to the other size limit (a minimum becomes a
+;               maximum and vice versa; the one it leaves becomes "(None)");
+;               enabled only while exactly one of the two limits is set.
+;        info   the value in the next larger unit (≈ 0.6 MB, "=" when exact)
+;               and the size in bytes, or "no limit" when the unit is "(None)".
+;      No button acts on a limit set to "(None)" or on an unreadable field, nor
+;      when the number would exceed iMaxFieldNumber.
+;    * Units are binary (1 KB = 1024 bytes), like FreeFileSync.
+;
+;  Finding the fields (settings below):
+;    * Automatic: the unit lists are the combo boxes whose items
+;      include "KB" and "MB"; each size field is the Edit control right above
+;      its unit list. The first pair (top to bottom, then left to right) is the
+;      minimum, the second the maximum. The unit of each item is taken from its
+;      text (KB, MB, GB...; the plain item just before "KB" is Byte; anything
+;      else, like "(None)", means no limit), so it does not depend on the
+;      language of FreeFileSync.
+;    * Fixed: the four ClassNN settings (Window Spy: Edit8 + ComboBox1 for the
+;      minimum, Edit9 + ComboBox2 for the maximum) are tried first; automatic
+;      detection is used when they are not found or are not size fields.
+;    * Diagnosis: with a FreeFileSync window active, press Ctrl+Alt+F12
+;      (sDiagnoseHotkey). A window lists the window, the Edit / ComboBox /
+;      spin controls with ClassNN, position and items, and what the script
+;      detected; the text is also copied to the clipboard.
+;
+;  Changes:
+;    1.1.0 - fraction buttons -0.25 -0.1 +0.1 +0.25 work in the next larger
+;            unit, going to the next tenth/quarter and rounding to a whole
+;            number in the field; ±0.1 back in the bar; the info shows the
+;            value in the next larger unit.
+;    1.0.1 - the bar is shown below the unit list of the field being edited
+;            (it was above the field); hidden while that list is open.
+;    1.0.0 - first version, based on FastCopySizeButtons 1.3.0: ▲ ▼, -10 -1
+;            -0.25 +0.25 +1 +10, /2 x2, ⇄ and the byte count, above the
+;            FreeFileSync size fields, using the unit list below each field.
+; =============================================================================
+
+; ----------------------------------------------------------------------------- settings
+sLanguage := "en"                 ; "en" or "pt" (bar texts and messages)
+sNumberStyle := "us"              ; numbers shown: "us" 1,234 / "eu" 1.234
+lRunAsAdmin := true               ; restart elevated through UAC at start (needed for an elevated FreeFileSync)
+aFfsWindows := ["ahk_exe FreeFileSync_x64.exe", "ahk_exe FreeFileSync_Win32.exe"
+    , "ahk_exe FreeFileSync_ARM64.exe", "ahk_exe FreeFileSync.exe"]   ; FreeFileSync windows (Window Spy)
+; fixed controls (Window Spy ClassNN, "Synchronization Settings" dialog, ahk_class #32770); tried first,
+; automatic detection when they are not found or are not size fields; all four empty = automatic only
+sMinEditClassNN := "Edit8"        ; minimum size field
+sMinUnitClassNN := "ComboBox1"    ; unit list below it
+sMaxEditClassNN := "Edit9"        ; maximum size field
+sMaxUnitClassNN := "ComboBox2"    ; unit list below it
+iMaxEditGap := 80                 ; automatic: largest distance (px) between a size field and the unit list below it
+aDeltaButtons := [-1000, -100, -25, -10, 10, 25, 100, 1000]   ; ± buttons, in hundredths (-1000 = "-10", 25 = "+0.25");
+                                  ; fractions (below 1) act in the next larger unit (foFractionValue)
+iMaxFieldNumber := 2147483647     ; largest number written in a size field
+sDiagnoseHotkey := "^!F12"        ; lists the controls of the active FreeFileSync window ("" = off)
+iPollMs := 100                    ; focus check interval (ms)
+
+; ----------------------------------------------------------------------------- elevation
+if (lRunAsAdmin && !A_IsAdmin && !InStr(DllCall("GetCommandLineW", "Str"), "/elevated")) {
+    try {
+        if A_IsCompiled
+            Run('*RunAs "' A_ScriptFullPath '" /restart /elevated')
+        else
+            Run('*RunAs "' A_AhkPath '" /restart "' A_ScriptFullPath '" /elevated')
+        ExitApp
+    }
+    ; UAC declined or unavailable: keeps running without elevation
+}
+
+; ----------------------------------------------------------------------------- texts
+mTexts := Map(
+    "noLimit", ["no limit", "sem limite"],
+    "invalid", ["invalid size", "tamanho inválido"],
+    "bytes", ["{} bytes", "{} bytes"],
+    "writeFailed", ["Could not change the FreeFileSync field. If FreeFileSync runs as administrator, run this script as administrator too."
+        , "Não foi possível alterar o campo do FreeFileSync. Se o FreeFileSync roda como administrador, rode este script como administrador também."],
+    "trayTip", ["FreeFileSync size buttons", "Botões de tamanho do FreeFileSync"],
+    "diagTitle", ["FreeFileSync size buttons - controls", "Botões de tamanho do FreeFileSync - controles"],
+    "diagNoWindow", ["The active window is not a FreeFileSync window.", "A janela ativa não é uma janela do FreeFileSync."],
+    "diagCopied", ["(copied to the clipboard)", "(copiado para a área de transferência)"],
+    "diagFound", ["Detected: minimum {} + {}, maximum {} + {}", "Detectado: mínimo {} + {}, máximo {} + {}"],
+    "diagNotFound", ["Size fields NOT detected in this window.", "Campos de tamanho NÃO detectados nesta janela."],
+    "close", ["Close", "Fechar"]
+)
+
+; ----------------------------------------------------------------------------- window group
+for sCriteria in aFfsWindows
+    GroupAdd("FreeFileSync", sCriteria)
+
+; ----------------------------------------------------------------------------- floating bar
+; oActive: field under the bar; mFields: per window handle, {oMin, oMax, iTick} of the last detection
+; (oMin/oMax 0 when not found; a failed detection is retried after 1 s)
+oState := {oMin: 0, oMax: 0, oActive: 0, mFields: Map(), lShown: false, sPosition: "", sInfoSource: ""}
+
+oBar := Gui("+AlwaysOnTop -Caption +ToolWindow +Border +E0x08000000")   ; WS_EX_NOACTIVATE: never takes the focus
+oBar.MarginX := 3, oBar.MarginY := 2
+oBar.SetFont("s9", "Segoe UI")
+oUi := {}
+oUi.btnUp := oBar.AddButton("x3 y2 w22 h23", "▲")
+oUi.btnDown := oBar.AddButton("x+1 yp w22 h23", "▼")
+; "-10" ... "+10": value added to the number, in hundredths (foAddedValue)
+for iButtonIndex, iDeltaHundredths in aDeltaButtons {
+    sLabel := (iDeltaHundredths > 0 ? "+" : "-") fsHundredthsText(Abs(iDeltaHundredths))
+    oButton := oBar.AddButton((iButtonIndex = 1 ? "x+8" : "x+1") " yp w" (StrLen(sLabel) * 6 + 14) " h23", sLabel)
+    oButton.OnEvent("Click", fAddClick.Bind(iDeltaHundredths))
+}
+oUi.btnHalf := oBar.AddButton("x+8 yp w28 h23", "/2")
+oUi.btnDouble := oBar.AddButton("x+1 yp w28 h23", "x2")
+oUi.btnSwap := oBar.AddButton("x+8 yp w30 h23", "⇄")
+oUi.btnSwap.SetFont("s12 bold")
+oUi.txtInfo := oBar.AddText("x+8 yp+5 w250")
+oUi.btnUp.OnEvent("Click", (*) => fChangeActiveField(foSteppedValue, 1))
+oUi.btnDown.OnEvent("Click", (*) => fChangeActiveField(foSteppedValue, -1))
+oUi.btnHalf.OnEvent("Click", (*) => fChangeActiveField(foScaledValue, 1, 2))
+oUi.btnDouble.OnEvent("Click", (*) => fChangeActiveField(foScaledValue, 2, 1))
+oUi.btnSwap.OnEvent("Click", fSwapFields)
+oBar.Show("Hide AutoSize")
+
+A_IconTip := fsLoc("trayTip")
+if (sDiagnoseHotkey != "")
+    Hotkey(sDiagnoseHotkey, fDiagnose)
+Persistent()
+SetTimer(fOnTimer, iPollMs)
+
+; ----------------------------------------------------------------------------- functions
+; Returns a text in the selected language; each "{}" is replaced by the next parameter.
+;   psKey - key in mTexts; paParams - values for the "{}" placeholders.
+fsLoc(psKey, paParams*) {
+    sText := mTexts[psKey][sLanguage = "pt" ? 2 : 1]
+    for xParam in paParams
+        sText := StrReplace(sText, "{}", xParam, , , 1)
+    return sText
+}
+
+; Timer: shows the bar below the unit list of the focused FreeFileSync size field (or of the focused unit
+; list), keeping it in place and up to date, or hides it.
+fOnTimer() {
+    oActive := 0, oFields := 0
+    wWindow := WinActive("ahk_group FreeFileSync")
+    if wWindow {
+        wFocus := 0
+        try wFocus := ControlGetFocus(wWindow)
+        if (wFocus && RegExMatch(fsClassName(wFocus), "i)^(Edit|ComboBox)$")) {
+            oFields := foWindowFields(wWindow)
+            if oFields
+                oActive := (wFocus = oFields.oMin.wEdit || wFocus = oFields.oMin.wUnit) ? oFields.oMin
+                         : (wFocus = oFields.oMax.wEdit || wFocus = oFields.oMax.wUnit) ? oFields.oMax : 0
+        }
+    }
+    if !oActive
+        return fHideBar()
+    try {
+        if SendMessage(0x157, 0, 0, oActive.wUnit)   ; CB_GETDROPPEDSTATE: unit list open, the bar would cover it
+            return fHideBar()
+    }
+    oState.oMin := oFields.oMin, oState.oMax := oFields.oMax, oState.oActive := oActive
+
+    oMinValue := foReadField(oFields.oMin), oMaxValue := foReadField(oFields.oMax)
+    lSwapEnabled := (oMinValue.iUnit < 0) != (oMaxValue.iUnit < 0)
+    if (oUi.btnSwap.Enabled != lSwapEnabled)
+        oUi.btnSwap.Enabled := lSwapEnabled
+    oValue := oActive = oFields.oMin ? oMinValue : oMaxValue
+    sInfoSource := sNumberStyle "|" oValue.lOk "|" oValue.iNumber "|" oValue.iUnit
+    if (sInfoSource != oState.sInfoSource)
+        oState.sInfoSource := sInfoSource, oUi.txtInfo.Value := fsInfoText(oValue, oActive)
+
+    oRect := Buffer(16)
+    DllCall("GetWindowRect", "Ptr", oActive.wUnit, "Ptr", oRect)
+    sPosition := "x" NumGet(oRect, 0, "Int") " y" (NumGet(oRect, 12, "Int") + 1)
+    if (!oState.lShown || sPosition != oState.sPosition) {
+        oBar.Show("NoActivate " sPosition)
+        oState.lShown := true, oState.sPosition := sPosition
+    }
+}
+
+; Hides the floating bar (if shown) and forgets the field under it.
+fHideBar() {
+    oState.oActive := 0
+    if oState.lShown {
+        oBar.Hide()
+        oState.lShown := false
+    }
+}
+
+; Returns the size fields of a FreeFileSync window, {oMin, oMax} (each {wEdit, wUnit, aUnits}), or 0 when
+; the window does not have them. The result is kept per window while its controls exist; a failed search is
+; repeated at most once a second.
+;   pwWindow - FreeFileSync window handle.
+foWindowFields(pwWindow) {
+    if oState.mFields.Has(pwWindow) {
+        oCached := oState.mFields[pwWindow]
+        if oCached.oMin {
+            if (flFieldAlive(oCached.oMin) && flFieldAlive(oCached.oMax))
+                return oCached
+        } else if (A_TickCount - oCached.iTick < 1000)
+            return 0
+    }
+    ; forgets windows that no longer exist
+    for wKnown in [oState.mFields*]
+        if !DllCall("IsWindow", "Ptr", wKnown)
+            oState.mFields.Delete(wKnown)
+    oFields := foFindFields(pwWindow)
+    oState.mFields[pwWindow] := oFields ? {oMin: oFields.oMin, oMax: oFields.oMax, iTick: A_TickCount}
+                                        : {oMin: 0, oMax: 0, iTick: A_TickCount}
+    return oFields
+}
+
+; Tells whether the controls of a size field still exist.
+;   poField - {wEdit, wUnit, aUnits}.
+flFieldAlive(poField) => DllCall("IsWindow", "Ptr", poField.wEdit) && DllCall("IsWindow", "Ptr", poField.wUnit)
+
+; Finds the two size fields of a window: by the ClassNN settings when all four are filled in and they are
+; size fields, otherwise automatically (the unit lists are the combo boxes with KB and MB items; each field is the Edit right above
+; its list). Returns {oMin, oMax} or 0.
+;   pwWindow - window handle.
+foFindFields(pwWindow) {
+    if (sMinEditClassNN != "" && sMinUnitClassNN != "" && sMaxEditClassNN != "" && sMaxUnitClassNN != "") {
+        try {
+            oMin := foMakeField(ControlGetHwnd(sMinEditClassNN, pwWindow), ControlGetHwnd(sMinUnitClassNN, pwWindow))
+            oMax := foMakeField(ControlGetHwnd(sMaxEditClassNN, pwWindow), ControlGetHwnd(sMaxUnitClassNN, pwWindow))
+            if (oMin && oMax)
+                return {oMin: oMin, oMax: oMax}
+        }
+    }
+    aPairs := faDetectPairs(pwWindow)
+    return aPairs.Length = 2 ? {oMin: aPairs[1], oMax: aPairs[2]} : 0
+}
+
+; Automatic detection: returns the size fields found in a window, in reading order (top to bottom, then
+; left to right), each {wEdit, wUnit, aUnits, iTop, iLeft}.
+;   pwWindow - window handle.
+faDetectPairs(pwWindow) {
+    aEdits := [], aPairs := []
+    aUnitLists := []
+    try aControls := WinGetControlsHwnd(pwWindow)
+    catch
+        return aPairs
+    for wControl in aControls {
+        sClass := fsClassName(wControl)
+        if (sClass = "Edit")
+            aEdits.Push({wEdit: wControl, oRect: foWindowRect(wControl)})
+        else if (sClass = "ComboBox") {
+            aUnits := faUnitList(wControl)
+            if aUnits
+                aUnitLists.Push({wUnit: wControl, aUnits: aUnits, oRect: foWindowRect(wControl)})
+        }
+    }
+    for oList in aUnitLists {
+        oBest := 0, iBestGap := iMaxEditGap + 1
+        for oEdit in aEdits {
+            iGap := oList.oRect.iTop - oEdit.oRect.iBottom
+            lOverlap := oEdit.oRect.iLeft < oList.oRect.iRight && oList.oRect.iLeft < oEdit.oRect.iRight
+            if (lOverlap && iGap >= -2 && iGap < iBestGap)
+                oBest := oEdit, iBestGap := iGap
+        }
+        if oBest
+            aPairs.Push({wEdit: oBest.wEdit, wUnit: oList.wUnit, aUnits: oList.aUnits
+                , iTop: oBest.oRect.iTop, iLeft: oBest.oRect.iLeft})
+    }
+    ; reading order (rows within 8 px count as the same row): the first is the minimum
+    loop aPairs.Length - 1 {
+        loop aPairs.Length - A_Index {
+            oA := aPairs[A_Index], oB := aPairs[A_Index + 1]
+            if (Abs(oA.iTop - oB.iTop) > 8 ? oA.iTop > oB.iTop : oA.iLeft > oB.iLeft)
+                aPairs[A_Index] := oB, aPairs[A_Index + 1] := oA
+        }
+    }
+    return aPairs
+}
+
+; Builds a size field from its controls (fixed ClassNN settings). Returns {wEdit, wUnit, aUnits} or 0 when
+; the list is not a unit list.
+;   pwEdit - number field; pwUnit - unit list below it.
+foMakeField(pwEdit, pwUnit) {
+    aUnits := faUnitList(pwUnit)
+    return aUnits ? {wEdit: pwEdit, wUnit: pwUnit, aUnits: aUnits} : 0
+}
+
+; Reads the items of a combo box and returns, per item (1-based), its unit: 0 Byte, 1 KB, 2 MB, 3 GB,
+; 4 TB, -1 none ("(None)" or anything else). The plain item right before "KB" is Byte. Returns 0 when the
+; list does not have both KB and MB, i.e. it is not a unit list.
+;   pwCombo - combo box handle.
+faUnitList(pwCombo) {
+    try aItems := ControlGetItems(pwCombo)
+    catch
+        return 0
+    if (aItems.Length < 2 || aItems.Length > 8)
+        return 0
+    aUnits := []
+    for sItem in aItems
+        aUnits.Push(RegExMatch(Trim(sItem), "i)^([kmgt])i?b$", &oMatch) ? InStr("kmgt", oMatch[1]) : -1)
+    iKbIndex := 0, lHasMb := false
+    for iIndex, iUnit in aUnits
+        iKbIndex := iUnit = 1 ? iIndex : iKbIndex, lHasMb := lHasMb || iUnit = 2
+    if (!iKbIndex || !lHasMb)
+        return 0
+    if (iKbIndex > 1 && !InStr(aItems[iKbIndex - 1], "("))   ; "(None)"-like items are not Byte
+        aUnits[iKbIndex - 1] := 0
+    return aUnits
+}
+
+; Returns {iLeft, iTop, iRight, iBottom} of a window or control in screen coordinates.
+;   pwHandle - window/control handle.
+foWindowRect(pwHandle) {
+    oRect := Buffer(16, 0)
+    DllCall("GetWindowRect", "Ptr", pwHandle, "Ptr", oRect)
+    return {iLeft: NumGet(oRect, 0, "Int"), iTop: NumGet(oRect, 4, "Int")
+        , iRight: NumGet(oRect, 8, "Int"), iBottom: NumGet(oRect, 12, "Int")}
+}
+
+; Returns the window class name of a window or control.
+;   pwHandle - window/control handle.
+fsClassName(pwHandle) {
+    oBuffer := Buffer(512)
+    DllCall("GetClassName", "Ptr", pwHandle, "Ptr", oBuffer, "Int", 256)
+    return StrGet(oBuffer)
+}
+
+; Reads a size field. Returns {lOk, iNumber, iUnit}: iUnit -1 = no limit ("(None)"), 0 Byte, 1 KB...;
+; lOk false when the number cannot be read (with a unit set).
+;   poField - {wEdit, wUnit, aUnits}.
+foReadField(poField) {
+    iIndex := 0, sText := ""
+    try iIndex := ControlGetIndex(poField.wUnit)
+    try sText := ControlGetText(poField.wEdit)
+    iUnit := (iIndex >= 1 && iIndex <= poField.aUnits.Length) ? poField.aUnits[iIndex] : -1
+    if (iUnit < 0)
+        return {lOk: true, iNumber: 0, iUnit: -1}
+    ; whole number; thousands separators of the selected format accepted
+    sDigits := RegExReplace(Trim(sText), sNumberStyle = "us" ? "," : "\.")
+    if !RegExMatch(sDigits, "^\d{1,15}$")
+        return {lOk: false, iNumber: 0, iUnit: iUnit}
+    return {lOk: true, iNumber: Integer(sDigits), iUnit: iUnit}
+}
+
+; Writes a value into a size field: the number into the field and the unit into the list (the list change
+; is notified to FreeFileSync like a user choice). Shows a tooltip and returns false when the field did not
+; change (typically FreeFileSync elevated and this script not).
+;   poField - {wEdit, wUnit, aUnits}; poValue - {iNumber, iUnit} (iUnit -1 = no limit).
+flWriteField(poField, poValue) {
+    iIndex := 0
+    for iItem, iUnit in poField.aUnits
+        if (iUnit = poValue.iUnit) {
+            iIndex := iItem
+            break
+        }
+    if !iIndex
+        return false
+    lOk := true
+    if (poValue.iUnit >= 0) {
+        sText := String(poValue.iNumber)
+        try ControlSetText(sText, poField.wEdit)
+        sRead := ""
+        try sRead := ControlGetText(poField.wEdit)
+        lOk := sRead = sText
+    }
+    iCurrent := 0
+    try iCurrent := ControlGetIndex(poField.wUnit)
+    if (lOk && iCurrent != iIndex) {
+        try ControlChooseIndex(iIndex, poField.wUnit)
+        try lOk := ControlGetIndex(poField.wUnit) = iIndex
+        catch
+            lOk := false
+    }
+    if !lOk {
+        ToolTip(fsLoc("writeFailed"))
+        SetTimer(() => ToolTip(), -5000)
+        return false
+    }
+    if (poValue.iUnit >= 0 && poField.wEdit = fwFocusedControl()) {
+        iLength := StrLen(String(poValue.iNumber))
+        try SendMessage(0xB1, iLength, iLength, poField.wEdit)   ; EM_SETSEL: caret at the end
+    }
+    oState.sInfoSource := ""                                     ; refreshes the info text on the next tick
+    return true
+}
+
+; Returns the control with the keyboard focus in the active window (0 when unknown).
+fwFocusedControl() {
+    try return ControlGetFocus("A")
+    return 0
+}
+
+; Bar buttons (except ⇄): replaces the value of the focused size field by the result of a value function;
+; nothing happens when the function returns 0 or the limit is "(None)".
+;   pfnChange - foSteppedValue, foAddedValue or foScaledValue; paParams - its parameters after the value.
+fChangeActiveField(pfnChange, paParams*) {
+    oField := oState.oActive
+    if !oField
+        return
+    oValue := foReadField(oField)
+    if (!oValue.lOk || oValue.iUnit < 0)
+        return
+    oNewValue := pfnChange(oField, oValue, paParams*)
+    if oNewValue
+        flWriteField(oField, oNewValue)
+}
+
+; "-10" ... "+10" buttons: adds a value to the number of the focused size field (foAddedValue).
+;   piDeltaHundredths - value added, in hundredths; paIgnored - Click event parameters.
+fAddClick(piDeltaHundredths, paIgnored*) => fChangeActiveField(foAddedValue, piDeltaHundredths)
+
+; "⇄" button: moves the value of the only set size limit to the other one; the limit it leaves becomes
+; "(None)" (or, when a list has no such item, the two values are exchanged).
+fSwapFields(*) {
+    oMin := oState.oMin, oMax := oState.oMax
+    if (!oMin || !oMax)
+        return
+    oMinValue := foReadField(oMin), oMaxValue := foReadField(oMax)
+    if ((oMinValue.iUnit < 0) = (oMaxValue.iUnit < 0) || !oMinValue.lOk || !oMaxValue.lOk)
+        return
+    oFrom := oMinValue.iUnit >= 0 ? oMin : oMax
+    oTo := oFrom = oMin ? oMax : oMin
+    oFromValue := oFrom = oMin ? oMinValue : oMaxValue
+    oToValue := oFrom = oMin ? oMaxValue : oMinValue
+    if !flHasUnit(oTo, oFromValue.iUnit)
+        return
+    lFromHasNone := flHasUnit(oFrom, -1)
+    if flWriteField(oTo, oFromValue) && lFromHasNone
+        flWriteField(oFrom, {iNumber: 0, iUnit: -1})
+    else if !lFromHasNone
+        flWriteField(oFrom, oToValue)
+}
+
+; Tells whether the unit list of a field has a unit (-1 = "(None)").
+;   poField - {wEdit, wUnit, aUnits}; piUnit - unit.
+flHasUnit(poField, piUnit) {
+    for iUnit in poField.aUnits
+        if (iUnit = piUnit)
+            return true
+    return false
+}
+
+; Returns the value as a whole number for a number in hundredths in a unit: the same unit when the number
+; is whole, otherwise the first lower unit where it is (1.5 MB → 1536 KB). Returns 0 when it is not a whole
+; number of bytes, the unit is not in the list or the number exceeds iMaxFieldNumber.
+;   poField - {wEdit, wUnit, aUnits}; piNumerator, piDivisor - the number in hundredths is
+;   piNumerator / piDivisor (a fraction, so halves stay exact); piUnit - 0 Byte, 1 KB...
+foWholeValue(poField, piNumerator, piDivisor, piUnit) {
+    if (piNumerator < 0)
+        return 0
+    loop {
+        if !Mod(piNumerator, piDivisor * 100) {
+            iNumber := piNumerator // (piDivisor * 100)
+            return (iNumber <= iMaxFieldNumber && flHasUnit(poField, piUnit)) ? {iNumber: iNumber, iUnit: piUnit} : 0
+        }
+        if (piUnit = 0 || piNumerator > 0x7FFFFFFFFFFFF)
+            return 0
+        piNumerator *= 1024, piUnit--
+    }
+}
+
+; ▲ / ▼: the same size one unit up or down, when the number stays whole: 2048 KB ▲ 2 MB, 2 MB ▼ 2048 KB,
+; 1536 KB ▲ nothing.
+;   poField - size field; poValue - {iNumber, iUnit}; piDirection - +1 or -1.
+foSteppedValue(poField, poValue, piDirection) {
+    if (piDirection > 0) {
+        if Mod(poValue.iNumber, 1024)
+            return 0
+        oNew := {iNumber: poValue.iNumber // 1024, iUnit: poValue.iUnit + 1}
+    } else
+        oNew := {iNumber: poValue.iNumber * 1024, iUnit: poValue.iUnit - 1}
+    return (oNew.iUnit >= 0 && oNew.iNumber <= iMaxFieldNumber && flHasUnit(poField, oNew.iUnit)) ? oNew : 0
+}
+
+; ± buttons: whole values add to the number in the current unit (10 MB +1 11 MB); fractions go to the next
+; multiple of the fraction in the next larger unit (foFractionValue).
+;   poField - size field; poValue - {iNumber, iUnit}; piDeltaHundredths - value added, in hundredths.
+foAddedValue(poField, poValue, piDeltaHundredths) {
+    if (Abs(piDeltaHundredths) < 100)
+        return foFractionValue(poField, poValue, piDeltaHundredths)
+    return foWholeValue(poField, poValue.iNumber * 100 + piDeltaHundredths, 1, poValue.iUnit)
+}
+
+; Fraction buttons (±0.1, ±0.25...): the field has no decimals, so the fraction is taken in the next larger
+; unit (KB field: +0.1 MB). The value moves to the next multiple of the fraction in that unit, up or down,
+; and is written as the nearest whole number in the field: 512 KB +0.1 614 KB (0.6 MB = 614.4 KB), 614 KB
+; +0.1 717 KB, 500 KB +0.1 512 KB. A value within half a field unit of a multiple counts as that multiple.
+; When the current unit is the largest in the list, the fraction is taken in it and the result is written
+; in the unit below (1 MB +0.1 1126 KB).
+; Returns {iNumber, iUnit} or 0 (nothing to do: below zero, no larger/smaller unit, number too large).
+;   poField - size field; poValue - {iNumber, iUnit}; piDeltaHundredths - the fraction, in hundredths.
+foFractionValue(poField, poValue, piDeltaHundredths) {
+    iUnit := poValue.iUnit, iNumber := poValue.iNumber
+    if !flHasUnit(poField, iUnit + 1) {   ; largest unit: work one unit below
+        if (iUnit = 0 || !flHasUnit(poField, iUnit - 1) || iNumber * 1024 > iMaxFieldNumber)
+            return 0
+        iNumber *= 1024, iUnit--
+    }
+    fStep := Abs(piDeltaHundredths) * 1024 / 100      ; the fraction of the larger unit, in field units
+    fMultiples := iNumber / fStep
+    iNearest := Round(fMultiples)
+    lOnMultiple := Abs(iNumber - iNearest * fStep) < 0.5 + 1e-9
+    if (piDeltaHundredths > 0)
+        iTarget := lOnMultiple ? iNearest + 1 : Floor(fMultiples) + 1
+    else
+        iTarget := lOnMultiple ? iNearest - 1 : Ceil(fMultiples) - 1
+    if (iTarget < 0)
+        return 0
+    iNewNumber := Round(iTarget * fStep)
+    if (iNewNumber > iMaxFieldNumber)
+        return 0
+    if (iNewNumber = poValue.iNumber && iUnit = poValue.iUnit)
+        return 0
+    return {iNumber: iNewNumber, iUnit: iUnit}
+}
+
+; /2 and x2: the value multiplied by piMultiplier/piDivisor, going down a unit when the result has
+; decimals: 3 MB /2 1536 KB.
+;   poField - size field; poValue - {iNumber, iUnit}; piMultiplier, piDivisor - the factor.
+foScaledValue(poField, poValue, piMultiplier, piDivisor)
+    => foWholeValue(poField, poValue.iNumber * 100 * piMultiplier, piDivisor, poValue.iUnit)
+
+; Returns a button label for a number in hundredths: "10", "1", "0.25" (decimal mark of the number format).
+;   piHundredths - the number in hundredths.
+fsHundredthsText(piHundredths) {
+    sNumber := String(piHundredths // 100)
+    iFraction := Mod(piHundredths, 100)
+    if iFraction
+        sNumber .= (sNumberStyle = "eu" ? "," : ".") RTrim(Format("{:02}", iFraction), "0")
+    return sNumber
+}
+
+; Returns the info text of the bar for a field value: "no limit", "invalid size" or the value in the next
+; larger unit of the list ("≈ 0.6 MB", "= 2 MB" when exact, up to 2 decimals) and the size in bytes.
+;   poValue - {lOk, iNumber, iUnit}; poField - size field (its unit list).
+fsInfoText(poValue, poField) {
+    if (poValue.iUnit < 0)
+        return fsLoc("noLimit")
+    if !poValue.lOk
+        return fsLoc("invalid")
+    sInfo := fsLoc("bytes", fsFormatNumber(poValue.iNumber * (1024 ** poValue.iUnit)))
+    if flHasUnit(poField, poValue.iUnit + 1) {
+        aUnitNames := ["KB", "MB", "GB", "TB"]
+        fLarger := poValue.iNumber / 1024
+        sLarger := RTrim(RTrim(Format("{:.2f}", fLarger), "0"), ".")
+        if (sNumberStyle = "eu")
+            sLarger := StrReplace(sLarger, ".", ",")
+        sInfo := (Round(fLarger, 2) = fLarger ? "= " : "≈ ") sLarger " " aUnitNames[poValue.iUnit + 1] "   " sInfo
+    }
+    return sInfo
+}
+
+; Formats a whole number with the thousands separator of the selected format (US 1,234,567 - EU 1.234.567).
+;   piValue - number.
+fsFormatNumber(piValue) => RegExReplace(String(piValue), "\d(?=(\d{3})+$)", "$0" (sNumberStyle = "us" ? "," : "."))
+
+; Diagnosis hotkey: lists the window and its Edit, ComboBox and spin (msctls_updown32) controls with
+; ClassNN, position, text/items and the detection result, in a window and in the clipboard.
+fDiagnose(*) {
+    wWindow := WinActive("ahk_group FreeFileSync")
+    if !wWindow {
+        ToolTip(fsLoc("diagNoWindow"))
+        SetTimer(() => ToolTip(), -3000)
+        return
+    }
+    aLines := []
+    aLines.Push("Window: " WinGetTitle(wWindow) "  |  ahk_class " WinGetClass(wWindow)
+        "  |  ahk_exe " WinGetProcessName(wWindow) "  |  admin script: " (A_IsAdmin ? "yes" : "no"))
+    oWindowRect := foWindowRect(wWindow)
+    try aControls := WinGetControlsHwnd(wWindow)
+    catch
+        aControls := []
+    for wControl in aControls {
+        sClass := fsClassName(wControl)
+        if !RegExMatch(sClass, "i)^(Edit|ComboBox|msctls_updown32)$")
+            continue
+        sClassNN := ""
+        try sClassNN := ControlGetClassNN(wControl)
+        oRect := foWindowRect(wControl)
+        sLine := Format("{:-16} x{} y{} w{} h{}{}", sClassNN
+            , oRect.iLeft - oWindowRect.iLeft, oRect.iTop - oWindowRect.iTop
+            , oRect.iRight - oRect.iLeft, oRect.iBottom - oRect.iTop
+            , DllCall("IsWindowVisible", "Ptr", wControl) ? "" : " (hidden)")
+        if (sClass = "ComboBox") {
+            sItems := ""
+            try for sItem in ControlGetItems(wControl)
+                sItems .= (sItems = "" ? "" : " | ") sItem
+            iIndex := 0
+            try iIndex := ControlGetIndex(wControl)
+            sLine .= "  items: " sItems "  (selected " iIndex ")" (faUnitList(wControl) ? "  <- unit list" : "")
+        } else if (sClass = "Edit") {
+            sText := ""
+            try sText := ControlGetText(wControl)
+            sLine .= '  text: "' SubStr(sText, 1, 40) '"'
+        }
+        aLines.Push(sLine)
+    }
+    if oState.mFields.Has(wWindow)
+        oState.mFields.Delete(wWindow)
+    oFields := foFindFields(wWindow)
+    if oFields
+        aLines.Push(fsLoc("diagFound", ControlGetClassNN(oFields.oMin.wEdit), ControlGetClassNN(oFields.oMin.wUnit)
+            , ControlGetClassNN(oFields.oMax.wEdit), ControlGetClassNN(oFields.oMax.wUnit)))
+    else
+        aLines.Push(fsLoc("diagNotFound"))
+    sReport := ""
+    for sLine in aLines
+        sReport .= sLine "`r`n"
+    A_Clipboard := sReport
+    oDiag := Gui("+AlwaysOnTop +Resize", fsLoc("diagTitle"))
+    oDiag.SetFont("s9", "Consolas")
+    oDiag.AddEdit("w900 r25 ReadOnly", sReport)
+    oDiag.SetFont("s9", "Segoe UI")
+    oDiag.AddText("xm", fsLoc("diagCopied"))
+    oDiag.AddButton("xm w80 Default", fsLoc("close")).OnEvent("Click", (*) => oDiag.Destroy())
+    oDiag.OnEvent("Escape", (*) => oDiag.Destroy())
+    oDiag.Show()
+}
