@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 ; =============================================================================
-;  MouseWaitIndicator — shows a very discreet "waiting for connection" animation
+;  MouseReconnectionWaitIndicator — shows a very discreet "waiting for connection" animation
 ;  around the mouse pointer while the mouse you were using is disconnected
 ;  (Bluetooth mouse asleep or switched off, USB mouse unplugged), and sends it
 ;  away when the mouse comes back.
@@ -9,7 +9,7 @@
 ;  Version 1.0.0 — 2026-11-15
 ;
 ;  How it works:
-;    * Runs in the background (tray icon "Mouse wait indicator"). Double-click
+;    * Runs in the background (tray icon "Mouse reconnection wait indicator"). Double-click
 ;      the icon, or use "Choose mice…" in its menu, to pick which mice are
 ;      monitored. The window lists every pointing device Windows has right now
 ;      (plus the remembered ones that are absent), with its connection type,
@@ -17,7 +17,7 @@
 ;      "moving" on the row of the device that is being moved, which tells the
 ;      rows apart. The window opens by itself at the first start, while no
 ;      mouse has been chosen yet.
-;    * The chosen mice are remembered in MouseWaitIndicator.ini, next to the
+;    * The chosen mice are remembered in MouseReconnectionWaitIndicator.ini, next to the
 ;      script. A mouse is identified by its connection family and its
 ;      VID:PID (vendor and product numbers), never by its address:
 ;        - Bluetooth 3.0 (classic) and Bluetooth 5.x (BLE) of the same mouse
@@ -93,7 +93,7 @@ iPreviewMs := 4000                ; length of "Preview animation" before the rec
 
 ; ----------------------------------------------------------------------------- texts
 mTexts := Map(
-    "trayTip", ["Mouse wait indicator", "Indicador de espera do mouse"],
+    "trayTip", ["Mouse reconnection wait indicator", "Indicador de espera de reconexão do mouse"],
     "tipNone", ["no mouse chosen", "nenhum mouse escolhido"],
     "tipAvailable", ["monitored mouse connected", "mouse monitorado conectado"],
     "tipWaiting", ["waiting for the mouse", "aguardando o mouse"],
@@ -104,7 +104,7 @@ mTexts := Map(
     "menuDismiss", ["Dismiss indicator", "Dispensar o indicador"],
     "menuPause", ["Pause monitoring", "Pausar o monitoramento"],
     "menuExit", ["Exit", "Sair"],
-    "dlgTitle", ["Mouse wait indicator — mice to monitor", "Indicador de espera do mouse — mouses monitorados"],
+    "dlgTitle", ["Mouse reconnection wait indicator — mice to monitor", "Indicador de espera de reconexão do mouse — mouses monitorados"],
     "dlgHelp", ["Tick the mice to monitor. Move a mouse to see which row it is (`"moving`" in Activity). If the same mouse appears on more than one row (other connection type), tick all of them. Do not tick a USB receiver: it stays connected while the mouse sleeps."
         , "Marque os mouses a monitorar. Mexa um mouse para ver qual é a linha dele (`"movendo`" em Atividade). Se o mesmo mouse aparecer em mais de uma linha (outro tipo de conexão), marque todas. Não marque um receptor USB: ele continua conectado enquanto o mouse dorme."],
     "colName", ["Mouse", "Mouse"],
@@ -130,7 +130,7 @@ mTexts := Map(
 
 ; ----------------------------------------------------------------------------- state
 fPi := 3.141592653589793
-sIniFile := A_ScriptDir "\MouseWaitIndicator.ini"
+sIniFile := A_ScriptDir "\MouseReconnectionWaitIndicator.ini"
 ; mDevices: raw input handle → device record (0 for a handle that is not a usable pointing device);
 ; mMonitored: identity key → {sName, sAddress} of the chosen mice;
 ; sPhase: "idle", "waiting" (indicator shown), "rise" (reconnected) or "fade" (dismissed);
