@@ -18,7 +18,7 @@
 ;      "● moving" on the row of the device in use at the moment, which tells
 ;      the rows apart. The window opens by itself at the first start, while no
 ;      mouse has been chosen yet.
-;    * The chosen mice are remembered in MouseReconnectionWaitIndicator.ini, next to the
+;    * The chosen mice are remembered in MouseReconnectionIndicator.ini, next to the
 ;      script. A mouse is identified by its connection family and its
 ;      VID:PID (vendor and product numbers), never by its address:
 ;        - Bluetooth 3.0 (classic) and Bluetooth 5.x (BLE) of the same mouse
@@ -312,7 +312,7 @@ mTexts := Map(
 
 ; ----------------------------------------------------------------------------- state
 fPi := 3.141592653589793
-sIniFile := A_ScriptDir "\MouseReconnectionWaitIndicator.ini"
+sIniFile := A_ScriptDir "\MouseReconnectionIndicator.ini"
 ; mDevices: device instance ID (upper case) → device record, for the pointing devices present;
 ; mErrors: same key → error text, for a device that could not be examined;
 ; mHandles: raw input handle → device record, or 0 when Windows does not name the device;
