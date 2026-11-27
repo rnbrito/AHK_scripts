@@ -1,6 +1,6 @@
 # TimestampSync — contexto para continuar em uma nova sessão
 
-Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.5-20261127.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
+Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.6-20261127.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
 
 > Instrução ao Claude: este documento resume uma sessão anterior longa. Continue o trabalho a partir daqui, respondendo em português do Brasil. O script anexado é a fonte da verdade: o cabeçalho dele lista todas as funcionalidades implementadas.
 
@@ -10,7 +10,7 @@ Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no 
 
 Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele copia as datas de **modificação** e de **criação** dos arquivos de uma árvore de origem para uma árvore de destino com estrutura equivalente.
 
-- **Versão atual:** 1.15.5, de 2026-11-27 (`TimestampSync-1.15.5-20261127.ahk`).
+- **Versão atual:** 1.15.6, de 2026-11-27 (`TimestampSync-1.15.6-20261127.ahk`).
 - **Pasta do projeto no PC:** `D:\downloads\TimestampSync`, com uma cópia em `D:\desktop\TimestampSync`.
 - **Outros arquivos:**
   - todas as versões anteriores, da 1.7.1 em diante;
@@ -157,7 +157,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - O Claude não consegue rodar nem testar o script.
 - Ele pode ler, explicar e editar o arquivo anexado e devolver uma nova versão para você baixar.
 
-## 5. Últimos pedidos atendidos (1.12.0 → 1.15.5)
+## 5. Últimos pedidos atendidos (1.12.0 → 1.15.6)
 
 **1.12.0**
 - Linhas da grade com fundo alternado.
@@ -208,4 +208,8 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 **1.15.5**
 - Seletor de pastas ("...") abre em "Este Computador" quando o campo está vazio ou a pasta não existe; a raiz da árvore continua sendo a Área de Trabalho.
 
-**Pendências:** testar a 1.15.5 no PC (não foi validada com o AutoHotkey).
+**1.15.6**
+- O erro PCRE -10 voltou na 1.15.5: além de surrogates soltos, nomes com "não-caracteres" (U+FFFF, U+FFFE, U+FDD0–U+FDEF) também são recusados pelo PCRE do AutoHotkey. Agora esses também viram U+FFFD; em último caso, todo caractere não ASCII vira U+FFFD. Se ainda assim falhar, a mensagem mostra o nome e os códigos UTF-16 em hexadecimal.
+- "Este Computador" já aparece expandido no seletor de pastas.
+
+**Pendências:** testar a 1.15.6 no PC (não foi validada com o AutoHotkey).
