@@ -1,6 +1,6 @@
 # TimestampSync — contexto para continuar em uma nova sessão
 
-Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.15.7-20261127.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
+Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.16.0-20261127.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
 
 > Instrução ao Claude: este documento resume uma sessão anterior longa. Continue o trabalho a partir daqui, respondendo em português do Brasil. O script anexado é a fonte da verdade: o cabeçalho dele lista todas as funcionalidades implementadas.
 
@@ -10,7 +10,7 @@ Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no 
 
 Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele copia as datas de **modificação** e de **criação** dos arquivos de uma árvore de origem para uma árvore de destino com estrutura equivalente.
 
-- **Versão atual:** 1.15.7, de 2026-11-27 (`TimestampSync-1.15.7-20261127.ahk`).
+- **Versão atual:** 1.16.0, de 2026-11-27 (`TimestampSync-1.16.0-20261127.ahk`).
 - **Pasta do projeto no PC:** `D:\downloads\TimestampSync`, com uma cópia em `D:\desktop\TimestampSync`.
 - **Outros arquivos:**
   - todas as versões anteriores, da 1.7.1 em diante;
@@ -157,7 +157,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - O Claude não consegue rodar nem testar o script.
 - Ele pode ler, explicar e editar o arquivo anexado e devolver uma nova versão para você baixar.
 
-## 5. Últimos pedidos atendidos (1.12.0 → 1.15.7)
+## 5. Últimos pedidos atendidos (1.12.0 → 1.16.0)
 
 **1.12.0**
 - Linhas da grade com fundo alternado.
@@ -216,4 +216,7 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 - O diagnóstico da 1.15.6 mostrou que o PCRE dava erro -10 até num nome só com caracteres válidos (`＜img＞꞉ The Image Embed element ... ⏐ MDN ►2025-02-10_07-19-52.url`), mesmo depois de trocar tudo que não é ASCII. Agora, se o RegEx falhar, a regra é testada por um comparador de curingas próprio (sem PCRE), com o mesmo resultado. `fsApiPath` não usa mais RegEx.
 - Causa confirmada no código-fonte do AutoHotkey (PCRE 8.30, validação UTF desligada): a checagem rápida do 1º/último caractere usa a máscara 0xDC00 em vez de 0xFC00, então todo texto que começa com U+FC00–U+FFFF (ex.: ＜ de largura total) ou termina com U+F800–U+FBFF dá erro -10. No M:\ eram 5 arquivos .url começando com ＜.
 
-**Pendências:** testar a 1.15.7 no PC (não foi validada com o AutoHotkey).
+**1.16.0**
+- Listagem também como `.tsv.zip`: na exportação, depois de escolher o nome, o script pergunta se zipa (Sim/Não/Cancelar; o padrão segue a extensão digitada). A carga (botão, arrastar e soltar, linha de comando) aceita `.tsv.zip`/`.zip` e descompacta o `.tsv` de dentro. Zip via PowerShell + .NET (`System.IO.Compression.ZipFile`), script passado com `-EncodedCommand`.
+
+**Pendências:** testar a 1.16.0 no PC (não foi validada com o AutoHotkey).
