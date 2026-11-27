@@ -214,5 +214,6 @@ O tipo "Integer" da ListView do AHK só ordena números de 32 bits; por isso as 
 
 **1.15.7**
 - O diagnóstico da 1.15.6 mostrou que o PCRE dava erro -10 até num nome só com caracteres válidos (`＜img＞꞉ The Image Embed element ... ⏐ MDN ►2025-02-10_07-19-52.url`), mesmo depois de trocar tudo que não é ASCII. Agora, se o RegEx falhar, a regra é testada por um comparador de curingas próprio (sem PCRE), com o mesmo resultado. `fsApiPath` não usa mais RegEx.
+- Causa confirmada no código-fonte do AutoHotkey (PCRE 8.30, validação UTF desligada): a checagem rápida do 1º/último caractere usa a máscara 0xDC00 em vez de 0xFC00, então todo texto que começa com U+FC00–U+FFFF (ex.: ＜ de largura total) ou termina com U+F800–U+FBFF dá erro -10. No M:\ eram 5 arquivos .url começando com ＜.
 
 **Pendências:** testar a 1.15.7 no PC (não foi validada com o AutoHotkey).

@@ -1352,8 +1352,10 @@ flIsExcluded(psRelPath, psName, plIsDir, paRules) {
 }
 
 ; Tells whether a name or relative path matches one exclusion rule. Uses the rule's RegEx; when PCRE
-; refuses the subject (execution error -10 was seen on names with only valid characters), falls back to
-; flWildcardMatch, which gives the same answer without PCRE.
+; refuses the subject, falls back to flWildcardMatch, which gives the same answer without PCRE.
+; Cause: AutoHotkey's PCRE replaces UTF-16 validation with a first/last character check that uses the
+; wrong mask, so it throws error -10 on any subject that starts with U+DC00-U+DFFF or U+FC00-U+FFFF
+; (e.g. a name starting with the fullwidth "＜" U+FF1C) or ends with U+D800-U+DBFF or U+F800-U+FBFF.
 ;   poRule - one faParseRules entry; psSubject - name or relative path.
 flRuleMatches(poRule, psSubject) {
     try
