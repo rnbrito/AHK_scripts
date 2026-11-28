@@ -1,13 +1,17 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
+;@Ahk2Exe-SetMainIcon CCleanerConverter.ico
 ; =============================================================================
 ;  CCleanerConverter — converts the settings of CCleaner v6 (ccleaner.ini) to
 ;  FluentCleaner Classic (builtbybel) and/or BleachBit.
 ;
 ;  Version 1.0.7 — 2026-11-28
-;    1.0.7: script version (number only) right-aligned in the status bar: over
-;           it, a tooltip with name, version and date; a click on it copies
-;           that text (only over the text, never over the size grip). "Run as
+;    1.0.7: own icon, CCleanerConverter.ico (a broom with a green convert
+;           arrow): window icon when the .ico is next to the script, embedded
+;           by Ahk2Exe when compiling (;@Ahk2Exe-SetMainIcon); drawn by
+;           archive/make_icon.py. Script version (number only)
+;           right-aligned in the status bar: over it, a tooltip with name,
+;           version and date; a click on it copies that text (only over the text, never over the size grip). "Run as
 ;           administrator" (red text) and the language selector moved together
 ;           to the bottom-right corner, above the status bar.
 ;    1.0.6: lines, names and paths that start with a character such as the
@@ -413,6 +417,9 @@ oStrings := Map(
 oApp := {sLang: "en", aRows: [], lBusy: false}
 oUi := {}
 
+; icon (windows): CCleanerConverter.ico in the same folder as the script (the .exe carries its own)
+if (!A_IsCompiled && FileExist(A_ScriptDir "\" sAppName ".ico"))
+    TraySetIcon(A_ScriptDir "\" sAppName ".ico")
 oMainWin := Gui("+Resize +MinSize850x586")
 oMainWin.SetFont("s9", "Segoe UI")
 oMainWin.OnEvent("Close", (*) => (fSaveSidecar(), ExitApp()))
