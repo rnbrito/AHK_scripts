@@ -20,6 +20,12 @@
 ;            as "-" lines, so they keep excluding; new listings store the
 ;            typed lines under "rules" and still write "exclude" (exclusions
 ;            only, no prefix) for older versions.
+;            Grid context menu: "Include in filters" / "Exclude in filters",
+;            each with "Item name" (name, or name\ for a folder: any level),
+;            "Item with path" (\path or \path\ from the root) and "Path only"
+;            (\its folder\), for every SELECTED row (checked or not); the
+;            same pattern with the opposite meaning is replaced. The new rules
+;            apply at the next comparison.
 ;            New TimestampSync.ini next to the script: remembers the last
 ;            source, destination and filter box (only these; every other
 ;            option still starts at its default). Read at start, before the
@@ -99,8 +105,10 @@
 ;    * "Toggle selected" button: flips the check box of every selected grid row
 ;      (checked rows become unchecked and vice versa); enabled while rows are
 ;      selected.
-;    * Grid context menu: copy paths, show in Explorer (only over a result
-;      row; a right-click on the column header or an empty area does nothing).
+;    * Grid context menu: copy paths, show in Explorer, and include/exclude
+;      the selected rows in the filters by item name, item with path or path
+;      only (only over a result row; a right-click on the column header or an
+;      empty area does nothing).
 ;    * Export the grid results as TSV.
 ;    * Own icon (TimestampSync.ico) on the windows, also used when compiling with
 ;      Ahk2Exe. No tray icon: the script only works through its main window.
@@ -453,6 +461,13 @@ oStrings := Map(
     "menuCopyDst", ["Copy full destination path", "Copiar caminho completo no destino"],
     "menuShowDst", ["Show in Explorer (destination)", "Mostrar no Explorer (destino)"],
     "menuShowSrc", ["Show in Explorer (source)", "Mostrar no Explorer (origem)"],
+    "menuInclude", ["Include in filters", "Incluir nos filtros"],
+    "menuExclude", ["Exclude in filters", "Excluir nos filtros"],
+    "menuRuleName", ["Item name: {}", "Nome do item: {}"],
+    "menuRulePath", ["Item with path: {}", "Item com caminho: {}"],
+    "menuRuleParent", ["Path only: {}", "Só o caminho: {}"],
+    "menuRuleMany", ["{} selected items", "{} itens selecionados"],
+    "sbRulesAdded", ["{} filter line(s) added ({}); they apply at the next comparison.", "{} linha(s) de filtro adicionada(s) ({}); valem na próxima comparação."],
     "pathTooLongExplorer", ["Path too long for Explorer ({} characters). Copied to the clipboard.", "Caminho longo demais para o Explorer ({} caracteres). Copiado para a área de transferência."],
     "errEnterFolder", ["Enter a folder.", "Informe uma pasta."],
     "errInvalidPath", ["Invalid path:`n{}`n{}", "Caminho inválido:`n{}`n{}"],
@@ -3519,6 +3534,14 @@ fResultContextMenu(poListView, piRow, plIsRightClick, piPosX, piPosY) {
     if !IsObject(oResult)
         return
     sRelPath := oResult.oSrc ? oResult.oSrc.sRel : oResult.oDst.sRel
+    ; filter rules for every selected row (checked or not); the clicked row when none is selected
+    aSelected := []
+    iSelectedRow := 0
+    while (iSelectedRow := poListView.GetNext(iSelectedRow))
+        if IsObject(oSelected := foResultAtRow(poListView, iSelectedRow))
+            aSelected.Push(oSelected)
+    if !aSelected.Length
+        aSelected.Push(oResult)
     oContextMenu := Menu()
     oContextMenu.Add(fsLoc("menuCopyRel"), (*) => A_Clipboard := sRelPath)
     oContextMenu.Add(fsLoc("menuCopyDst"), (*) => A_Clipboard := oApp.sDstRoot "\" sRelPath)
@@ -3526,7 +3549,70 @@ fResultContextMenu(poListView, piRow, plIsRightClick, piPosX, piPosY) {
     oContextMenu.Add(fsLoc("menuShowDst"), (*) => fShowInExplorer(oApp.sDstRoot "\" sRelPath))
     if oApp.oMeta.Has("root")
         oContextMenu.Add(fsLoc("menuShowSrc"), (*) => fShowInExplorer(oApp.oMeta["root"] "\" sRelPath))
+    if !oApp.lBusy {
+        oContextMenu.Add()
+        oContextMenu.Add(fsLoc("menuInclude"), foRuleSubmenu(aSelected, false))
+        oContextMenu.Add(fsLoc("menuExclude"), foRuleSubmenu(aSelected, true))
+    }
     oContextMenu.Show(piPosX, piPosY)
+}
+
+; Builds the "Include in filters" / "Exclude in filters" submenu for the selected results: item name
+; (name, or name\ for a folder: matches at any level), item with path (\path or \path\, anchored to the
+; root) and path only (\its folder\; disabled when every item is at the root).
+;   paResults - selected results; plExclude - true for exclusions ("-" lines).
+foRuleSubmenu(paResults, plExclude) {
+    oSubmenu := Menu()
+    for sKind in ["name", "path", "parent"] {
+        aPatterns := faRulePatterns(paResults, sKind)
+        if (paResults.Length = 1)
+            sShown := aPatterns.Length ? aPatterns[1] : "—"
+        else
+            sShown := fsLoc("menuRuleMany", paResults.Length)
+        if (StrLen(sShown) > 80)   ; long paths: start and end
+            sShown := SubStr(sShown, 1, 38) "…" SubStr(sShown, -38)
+        sLabel := fsLoc(sKind = "name" ? "menuRuleName" : sKind = "path" ? "menuRulePath" : "menuRuleParent", StrReplace(sShown, "&", "&&"))
+        oSubmenu.Add(sLabel, fAddRulesFromMenu.Bind(aPatterns, plExclude))
+        if !aPatterns.Length
+            oSubmenu.Disable(sLabel)
+    }
+    return oSubmenu
+}
+
+; Returns the distinct filter patterns (without -/! prefix) for results: "name" = item name (name\ for a
+; folder), "path" = \relative path (\path\ for a folder), "parent" = \folder it is in\ (none at the root).
+;   paResults - results; psKind - "name", "path" or "parent".
+faRulePatterns(paResults, psKind) {
+    aPatterns := [], oSeen := Map()
+    oSeen.CaseSense := false
+    for oResult in paResults {
+        oEntry := oResult.oSrc ? oResult.oSrc : oResult.oDst
+        sTail := flIsDirType(oEntry.sKind) ? "\" : ""
+        iSlashPos := InStr(oEntry.sRel, "\", , -1)
+        if (psKind = "name")
+            sPattern := (iSlashPos ? SubStr(oEntry.sRel, iSlashPos + 1) : oEntry.sRel) sTail
+        else if (psKind = "path")
+            sPattern := "\" oEntry.sRel sTail
+        else if iSlashPos
+            sPattern := "\" SubStr(oEntry.sRel, 1, iSlashPos - 1) "\"
+        else
+            continue
+        if !oSeen.Has(sPattern)
+            oSeen[sPattern] := true, aPatterns.Push(sPattern)
+    }
+    return aPatterns
+}
+
+; Context menu "Include/Exclude in filters": adds the patterns to the filter box (the same pattern with the
+; opposite meaning is replaced, see flAddRuleLine) and says that they apply at the next comparison.
+;   paPatterns - patterns without prefix; plExclude - true to add them as exclusions ("-" prefix).
+fAddRulesFromMenu(paPatterns, plExclude, *) {
+    iAddedCount := 0
+    for sPattern in paPatterns
+        if flAddRuleLine((plExclude ? "-" : "") sPattern)
+            iAddedCount++
+    sFirst := paPatterns.Length ? (plExclude ? "-" : "") paPatterns[1] (paPatterns.Length > 1 ? ", …" : "") : ""
+    fSetStatus(fsLoc("sbRulesAdded", iAddedCount, sFirst))
 }
 
 ; Tells whether the mouse pointer is over the grid's column header (a right-click there must not open
