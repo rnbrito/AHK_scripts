@@ -3696,11 +3696,10 @@ fResultContextMenu(poListView, piRow, plIsRightClick, piPosX, piPosY) {
     oContextMenu.Add(fsLoc("menuShowDst"), (*) => fShowInExplorer(oApp.sDstRoot "\" sRelPath))
     if oApp.oMeta.Has("root")
         oContextMenu.Add(fsLoc("menuShowSrc"), (*) => fShowInExplorer(oApp.oMeta["root"] "\" sRelPath))
-    if !oApp.lBusy {
-        oContextMenu.Add()
-        oContextMenu.Add(fsLoc("menuInclude"), foRuleSubmenu(aSelected, false))
-        oContextMenu.Add(fsLoc("menuExclude"), foRuleSubmenu(aSelected, true))
-    }
+    ; also while the comparison is still running (the grid fills live): the rules only apply at the next one
+    oContextMenu.Add()
+    oContextMenu.Add(fsLoc("menuInclude"), foRuleSubmenu(aSelected, false))
+    oContextMenu.Add(fsLoc("menuExclude"), foRuleSubmenu(aSelected, true))
     oContextMenu.Show(piPosX, piPosY)
 }
 
