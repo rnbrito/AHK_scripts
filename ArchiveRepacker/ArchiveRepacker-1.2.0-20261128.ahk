@@ -1,0 +1,6222 @@
+#Requires AutoHotkey v2.0 64-bit
+#SingleInstance Off
+#NoTrayIcon   ; no tray icon: the script only works through its main window
+;@Ahk2Exe-SetMainIcon ArchiveRepacker.ico
+;  Embeds 7z.dll + 7z.exe (one pair, same folder): from the script folder, else from the installed 7-Zip
+;  (64-bit Program Files); when neither has them, the AddResource lines become Nop.
+;@Ahk2Exe-Obey U_7zSys, = StrReplace("%A_ProgramFiles%"`, " (x86)") "\7-Zip"
+;@Ahk2Exe-Obey U_7zDir, = FileExist("%A_ScriptDir%\7z.dll") && FileExist("%A_ScriptDir%\7z.exe") ? "%A_ScriptDir%" : FileExist("%U_7zSys%\7z.dll") && FileExist("%U_7zSys%\7z.exe") ? "%U_7zSys%" : ""
+;@Ahk2Exe-Obey U_7zAdd, = "%U_7zDir%" != "" ? "AddResource" : "Nop"
+;@Ahk2Exe-%U_7zAdd% %U_7zDir%\7z.dll, SEVENZIP_DLL
+;@Ahk2Exe-%U_7zAdd% %U_7zDir%\7z.exe, SEVENZIP_EXE
+; =============================================================================
+;  ArchiveRepacker — scans a folder tree for ZIP, RAR and 7z archives, finds
+;  the ones protected by a password (and the password, from a list or from the
+;  file name), shows how each one is compressed, and can:
+;    A. set each archive's modified date to the newest item inside it;
+;    B. recompress archives to 7z Ultra (converting ZIP/RAR, removing the
+;       password or applying a new one, optionally with encrypted names),
+;       with an internal ___checksums file and an external checksum sidecar.
+;  Based on the logic of locate_archives_with_password v25.
+;
+;  Version 1.2.0 — 2026-11-28
+;    1.2.0: grid and passwords.
+;           * "Hard links" column: number of names of the file (empty when one);
+;             right-click shows their paths.
+;           * Windows duplicates: "name (1).zip", "name (2).zip"... next to an
+;             identical "name.zip" in the same folder (same file, or same size
+;             and same XXH3-128 hash) are flagged in the "Duplicate of" column;
+;             "Check duplicates" and "Delete checked duplicates" (bottom-left;
+;             the "Original:" choice decides: Recycle Bin with its checks, move
+;             to \ArchiveRepackerTrash, or permanent delete).
+;           * Right-click menu: "Toggle selected". Space with several rows
+;             selected cycles: focused row only -> all selected checked -> all
+;             selected unchecked.
+;           * Striped rows darker, and right after sorting or grouping (each
+;             group stripes on its own); grid lines kept.
+;           * Passwords: several per line separated by "|" ("\|" = a literal
+;             "|"). After the name password and the list, a built-in presumed
+;             list is tried (number sequences, letters with case variants,
+;             letters + digits, years from the current one down to 2000).
+;             Passwords of the box that are in the presumed list are removed
+;             from it; the box is no longer filled with defaults except
+;             taiwebs.com, nirsoft123! and nirsoft9876$ when empty.
+;    1.1.1: the folder for moved originals is now \ArchiveRepackerTrash (the
+;           same in every UI language), was \Arquivos recompactados.
+;    1.1.0: hard links and a safe Recycle Bin.
+;           * Scan: each archive's hard links (other names of the same file) are
+;             read; the status bar counts the archives that have them, and the
+;             "Hard links…" button (also in the context menu) lists every path
+;             of the selected archive in a message box (no extra column).
+;           * "Hard links:" option, used by "Set date" and "Recompress" (same
+;             three choices as TimestampSync): all links follow (dates: every
+;             name gets the date; recompress: a hard link of the new archive is
+;             put where each other name was, and those old names are removed),
+;             skip archives with several links, or only this name (dates: the
+;             name becomes an independent identical copy first; recompress: the
+;             other names keep the old archive). With "all links follow", rows
+;             that are names of the same file are recompressed once.
+;           * Recycle Bin: Windows deletes permanently, without asking, on
+;             drives that have no bin (removable drives such as a VeraCrypt
+;             volume mounted as removable, network shares, bin turned off,
+;             file larger than the bin) and silently drops older items when
+;             the bin overflows. The script now checks the drive first (type,
+;             bin turned off, its maximum size against the original's size
+;             and the bin's current use) and, when the bin would not keep the
+;             original, or would lose older items, moves it instead; the
+;             reason shows in the row status and in the log.
+;           * "Original:" has a third choice: move to the
+;             "ArchiveRepackerTrash" folder at the root of the archive's drive,
+;             keeping its relative path, with the password in the name
+;             (_PASS_<password>, Rafael's pattern; a password with characters
+;             not allowed in names goes to <name>.password.txt instead).
+;    1.0.10: "Restart as administrator" (red text) and the language selector
+;           (no "Language / Idioma" label) moved together to the bottom-right
+;           corner, above the status bar; the folder field uses the room
+;           they left at the top.
+;    1.0.9: script version (number only) right-aligned in the status bar; over
+;           it, a tooltip with name, version and date; a click on it copies
+;           that text (only over the text, never over the size grip at the
+;           bottom-right corner). "Restart as administrator" moved under the
+;           language selector, in red.
+;    1.0.8: 7-Zip carried by the .exe. When compiling, Ahk2Exe embeds the
+;           7z.dll + 7z.exe pair of the script folder or, when it has none, of
+;           the installed 7-Zip (conditional directives; nothing is embedded
+;           when neither has them). The .exe extracts them to
+;           %TEMP%\ArchiveRepacker-7z-<pid>, uses them first and deletes them at
+;           exit (leftovers of crashed runs are removed at the next start).
+;           Run as a script, the copies in the script folder are used first,
+;           then the installed 7-Zip. 7z.dll and 7z.exe are always taken as a
+;           pair from one folder (7z.exe loads the 7z.dll next to it).
+;    1.0.7: own icon, ArchiveRepacker.ico (an archive box with a zipper and a
+;           green recompress arrow): used by the window when the .ico is next
+;           to the script, and embedded by Ahk2Exe when compiling.
+;    1.0.6: the status bar splits the recompression progress into extraction
+;           and compression, each with files done/total and size done/total
+;           (summed over the jobs in that step; 7z.exe now writes its progress
+;           to a separate file, -bsp2, read at each tick).
+;    1.0.5: NTFS alternate streams are no longer kept (no "-sns" in any 7z.exe
+;           step: it caused "Not implemented"); the compress retry now only
+;           drops the time switches. Cancel is written to the detailed log.
+;    1.0.4: recompression failed on every archive with "System ERROR: Not
+;           implemented" (7z.exe refused one of the switches for these files).
+;           When 7z.exe answers "Not implemented", the job retries without
+;           "-sns" (NTFS alternate streams), then also without the time
+;           switches (-mtc/-mta/-mtm); the variant that works is kept for the
+;           rest of the run and written to the detailed log. 7-Zip versions are
+;           written to the log at each scan and repack; log times now have real
+;           milliseconds; the Status column no longer grows with long errors.
+;    1.0.3: load error "Unexpected Else" in the detailed-log code fixed.
+;    1.0.2: "Detailed log" option (ArchiveRepacker-debug.log next to the script,
+;           written line by line so it survives a crash): every archive, open
+;           attempt, password try, test, 7z.exe call and 7z.dll callback, with
+;           thread ids. 7z.dll is now set to single-thread decoding in ONE
+;           SetProperties call (each call resets the previous one, so "mt"=1
+;           was lost and decoder threads could call the script: crash/freeze).
+;           Waiting for 7z.exe keeps the window responsive and Cancel stops it.
+;    1.0.1: fixed "Too many parameters passed to fOnSizeFieldFocus" when a size
+;           field lost the focus (e.g. on Scan); wider window and more room
+;           around "Include subfolders" so the top row no longer overlaps.
+;    1.0.0: first version.
+;
+;  Icon: ArchiveRepacker.ico next to the script (window icon); Ahk2Exe embeds
+;  it in the .exe (;@Ahk2Exe-SetMainIcon). Drawn by archive/make_icon.py.
+;
+;  Requirements:
+;    * AutoHotkey v2 64-bit (the embedded hash code is x64).
+;    * 7-Zip: 7z.dll (64-bit) reads the archives and tests passwords; 7z.exe
+;      recompresses (7z.exe needs 7z.dll in its folder, so both are always
+;      taken from the same folder). Order:
+;        - compiled: the copies embedded in the .exe (extracted to %TEMP% and
+;          deleted at exit), then the .exe folder, then the installed 7-Zip;
+;        - script: the script folder, then the installed 7-Zip (registry
+;          HKLM/HKCU\SOFTWARE\7-Zip, then Program Files\7-Zip).
+;      Compiling: the 7z.dll + 7z.exe pair of the script folder, else of the
+;      installed 7-Zip, is embedded as RCDATA resources (SEVENZIP_DLL,
+;      SEVENZIP_EXE); ;@Ahk2Exe-Obey turns AddResource into Nop when neither
+;      folder has them. Without them the .exe uses its own folder or the
+;      installed 7-Zip. When one is missing the window says
+;      which one. "Engine=exe" in ArchiveRepacker.ini makes the scan use 7z.exe
+;      instead of 7z.dll (slower; fallback if the DLL ever misbehaves).
+;
+;  How to use:
+;    1. Choose the folder ("…", typing, drag and drop or command line) and
+;       press "Scan". Every archive is listed with: type (real format, a
+;       mismatch with the extension is flagged), size, unpacked size and
+;       ratio, method and estimated compression level, protection (data or
+;       data + names), password found and where it came from, archive date
+;       and newest item inside, internal ___checksums file, external checksum
+;       file, integrity test and warnings about inner names.
+;    2. Check rows (the check buttons help: "Candidates" = archives worth
+;       recompressing) and use "Set date to newest item" and/or "Recompress".
+;
+;  Scan details:
+;    * Formats: .7z, .zip, .zipx, .rar, and multi-volume sets (.7z.001…,
+;      .part1.rar…, old .rar + .r00…, .zip + .z01…): only the first volume is
+;      listed, sizes are the sum of all parts, and all parts move together.
+;    * Passwords: the list in the window (kept in ArchiveRepacker.ini,
+;      [Passwords]; the built-in list of v25 is written there the first time)
+;      plus the password in the file name, tried first. Name patterns:
+;        <sep>pass|password|pwd|pw|senha<same sep><password>   e.g. x_pass_abc.zip
+;        (pass: abc) [senha=abc] {pwd abc}                     brackets
+;        pass:abc  senha=abc                                   colon / equals
+;      "sem senha" is ignored. A password may contain the separator: the whole
+;      rest of the name is tried first, then shorter parts. A password found
+;      in a name that is not in the list is added to it.
+;    * Password test: archives with encrypted names are opened with each
+;      candidate; otherwise the cheapest encrypted file is tested (the first
+;      of the first solid block, or the smallest file) and its CRC checked.
+;    * Compression level (7z): estimated from the LZMA/LZMA2 dictionary,
+;      using 7-Zip's table: 1 = 256 KB, 2 = 1 MB, 3 Fast = 4 MB, 4 = 16 MB,
+;      5 Normal = 32 MB, 6 = 64 MB, 7 Maximum = 128 MB, 8/9 Ultra = 256 MB.
+;      7-Zip shrinks the dictionary for small data, so a dictionary that
+;      covers all the unpacked data counts as Ultra too ("≈ Ultra").
+;    * Newest item: the newest modified date of the files inside (and of the
+;      folders when "Include folders" is checked); root ___checksums files are
+;      left out (they carry that same date anyway).
+;    * Names: warns about inner names that change when extracted on Windows
+;      (forbidden or control characters, reserved names, dot/space at the
+;      end, Mac/Samba/WSL private-use substitutes, invalid Unicode),
+;      decomposed accents (NFD) and paths longer than 259 characters when
+;      extracted next to the archive (folder named after it).
+;    * Optional: integrity test of the whole archive, check of the internal
+;      ___checksums file (content decoded in memory, nothing written to
+;      disk), check of external checksum files in the archive's folder
+;      (sidecars and lists).
+;
+;  Set date to newest item:
+;    The checked archives (all volume parts) get the newest item's date as
+;    their modified date; their single-entry sidecars get it too. Hard links
+;    share one date: option "Hard links:" decides (all names get it, skip the
+;    archive, or make that name an independent identical copy first: data,
+;    streams, permissions when allowed, attributes, dates).
+;
+;  Hard links: the scan reads each archive's link count; "Hard links…" (button
+;  or context menu) lists all paths of the selected archive.
+;
+;  Recompress (7z.exe):
+;    * Always 7z, Ultra: -mx=9 -md=256m -ms=on, ctime and mtime kept
+;      (-mtc=on), access time not stored, attributes and empty folders
+;      kept; NTFS alternate streams are not kept.
+;    * Password: removed, or a new one (with "Encrypt names" = -mhe=on).
+;      When the old password came from the file name, that part of the name
+;      is removed from the new name.
+;    * Extracted names in decomposed form (NFD) are composed (NFC).
+;    * Internal checksum: ___checksums.<ext> at the root with the hash of
+;      every file (GNU format, "/" paths, UTF-8), dated with the newest item.
+;      An existing one is checked first; a mismatch stops that archive.
+;    * External sidecar: <archive>.7z.<ext>, same date as the archive, only
+;      when the chosen size (packed or unpacked) is within the min/max range.
+;      Old single-entry sidecars of the original are removed; checksum lists
+;      that named the original get their line replaced.
+;    * New archive date: newest item inside (default) or the original's.
+;    * The new archive is tested (7z t) and its listing compared with the
+;      original (count, sizes, CRCs) before the original is taken away, as
+;      chosen in "Original:":
+;        - Recycle Bin: only when the drive really has a working bin (fixed
+;          drive, bin not turned off, policy NoRecycleFiles off) with room
+;          for the original without dropping older items (MaxCapacity of
+;          BitBucket\Volume\{GUID}, else Windows' default 10 % of the first
+;          40 GB + 5 % of the rest, minus SHQueryRecycleBin's use); otherwise the original is moved as below, so
+;          it is never deleted permanently by surprise;
+;        - Move to \ArchiveRepackerTrash: folder at the root of the
+;          archive's drive (or mounted volume), same relative path, the
+;          password added to the name as _PASS_<password> (unless the name
+;          already carried it); old single sidecars move along unchanged;
+;        - Delete permanently.
+;    * Hard links (option "Hard links:"): "all links follow" puts a hard link
+;      of the new archive where each other name of the original was (named
+;      after that name, .7z) and removes those old names (the original's data
+;      stays in the bin / moved copy, unless "Delete permanently");
+;      "skip" leaves archives with several links alone; "only this name"
+;      replaces only the checked name, the other names keep the old archive.
+;    * Temporary folder: %TEMP%, the archive's own folder, or a temporary
+;      virtual disk (VHDX, dynamic) in %TEMP% or on the archive's drive, so
+;      the extracted files never touch the host drive's MFT. A VHD needs
+;      administrator rights ("Restart as administrator").
+;    * Parallel: archives whose unpacked size is up to the "In parallel up
+;      to" value run several at a time (the "Jobs" value); larger ones (or
+;      unknown sizes) run alone afterwards. A job only starts when its
+;      estimated memory and temporary space are available.
+;    * Every recompression is appended to ArchiveRepacker-log.tsv next to the
+;      script.
+;
+;  Interface: English or Portuguese (selector at the bottom-right corner), always starts in
+;  English; settings in ArchiveRepacker.ini next to the script (command line
+;  folder wins). Folder picker starts at the folder in the field or at "This
+;  PC" expanded. Every path uses the \\?\ prefix (long paths). AutoHotkey's
+;  PCRE error -10 is avoided by wrapping names in Chr(1) marks before RegEx.
+;
+;  Naming convention (type-prefixed, as in the other scripts):
+;    variables <type><Name>, functions f<returnType><Name>() (f<Name>() returns nothing),
+;    parameters p<type><Name>, classes C<Name>; types: s string, i integer, f float,
+;    l logical, a array, o object, h handle/pointer, p pointer (COM), t FILETIME, x mixed.
+;    GUI control names (edFolder, btnScan, lv...) are the exception.
+; =============================================================================
+
+; ----------------------------------------------------------------------------- constants
+sAppName := "ArchiveRepacker"
+sAppVersion := "1.2.0"        ; keep in step with the "Version" line of the header
+sAppDate := "2026-11-28"
+sIniPath := A_ScriptDir "\" sAppName ".ini"
+sLogPath := A_ScriptDir "\" sAppName "-log.tsv"
+sDebugPath := A_ScriptDir "\" sAppName "-debug.log"
+aDefaultPasswords := ["taiwebs.com", "nirsoft123!", "nirsoft9876$"]   ; site passwords of v25 (its "123" is in the presumed list)
+sRepackedFolder := "ArchiveRepackerTrash"   ; originals moved here (volume root) when chosen or when there is no Recycle Bin
+
+; 7-Zip dictionary of each GUI level (Rafael's 7-Zip): level => bytes
+aLevelDict := [256 * 1024, 1024 ** 2, 4 * 1024 ** 2, 16 * 1024 ** 2, 32 * 1024 ** 2, 64 * 1024 ** 2, 128 * 1024 ** 2, 256 * 1024 ** 2]
+iUltraDict := 256 * 1024 ** 2
+
+; "online-only" files (Files On-Demand): RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
+iOnlineMask := 0x400000 | 0x40000 | 0x1000
+iMaxChecksumFileBytes := 64 * 1024 * 1024
+
+; Hash algorithms (same set and engines as ChecksumSidecars).
+oAlgorithms := Map(
+    "CRC32", {iHexLength: 8, sEngine: "crc32", sCngId: "", iCodeOp: 0, iRate: 0, sExtension: "sfv", sTag: "CRC32", sDisplay: "CRC-32"},
+    "MD5", {iHexLength: 32, sEngine: "cng", sCngId: "MD5", iCodeOp: 0, iRate: 0, sExtension: "md5", sTag: "MD5", sDisplay: "MD5"},
+    "SHA1", {iHexLength: 40, sEngine: "cng", sCngId: "SHA1", iCodeOp: 0, iRate: 0, sExtension: "sha1", sTag: "SHA1", sDisplay: "SHA-1"},
+    "SHA256", {iHexLength: 64, sEngine: "cng", sCngId: "SHA256", iCodeOp: 0, iRate: 0, sExtension: "sha256", sTag: "SHA256", sDisplay: "SHA-256"},
+    "SHA512", {iHexLength: 128, sEngine: "cng", sCngId: "SHA512", iCodeOp: 0, iRate: 0, sExtension: "sha512", sTag: "SHA512", sDisplay: "SHA-512"},
+    "SHA3-256", {iHexLength: 64, sEngine: "code", sCngId: "", iCodeOp: 7, iRate: 136, sExtension: "sha3-256", sTag: "SHA3-256", sDisplay: "SHA3-256"},
+    "SHA3-512", {iHexLength: 128, sEngine: "code", sCngId: "", iCodeOp: 7, iRate: 72, sExtension: "sha3-512", sTag: "SHA3-512", sDisplay: "SHA3-512"},
+    "BLAKE3", {iHexLength: 64, sEngine: "code", sCngId: "", iCodeOp: 0, iRate: 0, sExtension: "blake3", sTag: "BLAKE3", sDisplay: "BLAKE3"},
+    "XXH3", {iHexLength: 16, sEngine: "code", sCngId: "", iCodeOp: 3, iRate: 0, sExtension: "xxh3", sTag: "XXH3", sDisplay: "XXH3-64"},
+    "XXH128", {iHexLength: 32, sEngine: "code", sCngId: "", iCodeOp: 3, iRate: 0, sExtension: "xxh128", sTag: "XXH128", sDisplay: "XXH3-128"}
+)
+aAlgorithmOrder := ["CRC32", "MD5", "SHA1", "SHA256", "SHA512", "SHA3-256", "SHA3-512", "BLAKE3", "XXH3", "XXH128"]
+oExtensionAlgorithms := Map()
+oExtensionAlgorithms.CaseSense := false
+for sAlgorithmName, oAlgorithm in oAlgorithms
+    oExtensionAlgorithms[oAlgorithm.sExtension] := sAlgorithmName
+sInternalSumBase := "___checksums"
+
+; Grid columns: visible ones, then hidden sort/index columns.
+aColumnKeys := ["colStatus", "colPath", "colType", "colSize", "colUnpacked", "colRatio", "colMethod", "colLevel"
+    , "colProtection", "colPassword", "colSource", "colArcDate", "colNewest", "colInternal", "colSidecar", "colIntegrity", "colNames"
+    , "colLinks", "colDuplicate"]
+iColStatus := 1, iColPath := 2, iColType := 3, iColSize := 4, iColUnpacked := 5, iColRatio := 6, iColLevel := 8
+iColPassword := 10, iColNames := 17, iColLinks := 18, iColDuplicate := 19
+iIndexColumn := 20       ; row index in oApp.aRows (survives sorting)
+iSizeSortColumn := 21    ; exact bytes (Float) of iColSize
+iUnpackedSortColumn := 22
+iRatioSortColumn := 23
+
+oApp := {sLang: "en", aRows: [], sRoot: "", lBusy: false, lCancel: false, iLastTick: 0
+    , aLocalized: [], aLocalizedLists: [], lBulkCheck: false, oRules: ""
+    , sUnitStyle: "binary", sNumberStyle: "eu"
+    , aPasswords: [], sEngine: "dll"
+    , oRun: ""            ; recompress run in progress (see fStartRepack)
+    , lInTick: false, iNextJobId: 0
+    , oSumCache: Map()    ; checksum file path -> parsed content (one read per scan)
+    , oStripes: Map(), iSpaceStage: 0
+    , iGroupColumn: 0, lDebug: false, iMainThread: DllCall("GetCurrentThreadId"), iDebugReads: 0, iDebugForeign: 0}
+
+; ----------------------------------------------------------------------------- UI texts [English, Portuguese]
+oStrings := Map(
+    "appTitle", ["ArchiveRepacker — archive passwords, dates and 7z Ultra", "ArchiveRepacker — senhas, datas e 7z Ultra de arquivos compactados"],
+    "lblFolder", ["Folder:", "Pasta:"],
+    "pickFolder", ["Select the folder to scan", "Selecione a pasta a varrer"],
+    "chkRecurse", ["Include subfolders", "Incluir subpastas"],
+    "btnScan", ["Scan", "Varrer"],
+    "btnCancel", ["Cancel", "Cancelar"],
+    "lblPasswords", ["Passwords (one per line or a|b; \| = |; kept in the INI):", "Senhas (uma por linha ou a|b; \| = |; no INI):"],
+    "lblRules", ["Filters (one per line; - or ! excludes):", "Filtros (um por linha; - ou ! exclui):"],
+    "btnRulesHelp", ["?", "?"],
+    "chkInclFolders", ["Newest item: include folders", "Item mais novo: incluir pastas"],
+    "chkIntegrity", ["Test integrity (slower)", "Testar integridade (mais lento)"],
+    "chkVerifyInternal", ["Check internal ___checksums file", "Verificar arquivo ___checksums interno"],
+    "chkDebugLog", ["Detailed log (ArchiveRepacker-debug.log)", "Log detalhado (ArchiveRepacker-debug.log)"],
+    "chkVerifyExternal", ["Check external checksum files", "Verificar arquivos de checksum externos"],
+    "engineInfo", ["7z.dll: {}   ·   7z.exe: {}", "7z.dll: {}   ·   7z.exe: {}"],
+    "engineMissing", ["not found (install 7-Zip 64-bit or put it next to the script)", "não encontrado (instale o 7-Zip 64 bits ou coloque-o junto do script)"],
+    "engineExeMode", ["· scan through 7z.exe (Engine=exe)", "· varredura pelo 7z.exe (Engine=exe)"],
+
+    "grpRepack", ["Recompress (always 7z Ultra: -mx=9 -md=256m, solid)", "Recompactar (sempre 7z Ultra: -mx=9 -md=256m, sólido)"],
+    "lblPwdMode", ["Password:", "Senha:"],
+    "rdoPwdRemove", ["Remove", "Remover"],
+    "rdoPwdNew", ["New:", "Nova:"],
+    "cueNewPwd", ["new password", "nova senha"],
+    "chkEncryptNames", ["Encrypt names", "Criptografar nomes"],
+    "lblDateMode", ["New archive date:", "Data do novo arquivo:"],
+    "dateNewest", ["Newest item inside", "Item mais novo de dentro"],
+    "dateOriginal", ["Same as the original", "Igual à do original"],
+    "lblOriginal", ["Original:", "Original:"],
+    "origRecycle", ["Recycle Bin (moved when the drive has none)", "Lixeira (movido se a unidade não tiver)"],
+    "origMove", ["Move to \ArchiveRepackerTrash", "Mover para \ArchiveRepackerTrash"],
+    "origDelete", ["Delete permanently", "Excluir definitivamente"],
+    "lblHardLinks", ["Hard links (set date and recompress):", "Hard links (ajustar data e recompactar):"],
+    "hlAll", ["All links follow (re-link the new archive)", "Todos os links acompanham (religa o novo arquivo)"],
+    "hlSkip", ["Skip archives with several links", "Ignorar arquivos com vários links"],
+    "hlCopy", ["Only this name (the others keep the old file)", "Só este nome (os outros ficam com o antigo)"],
+    "lblTempMode", ["Temporary folder:", "Pasta temporária:"],
+    "tempSystem", ["%TEMP%", "%TEMP%"],
+    "tempSameFolder", ["Archive's own folder", "Própria pasta do arquivo"],
+    "tempVhdSystem", ["Virtual disk in %TEMP% (admin)", "Disco virtual no %TEMP% (admin)"],
+    "tempVhdSameDrive", ["Virtual disk on the archive's drive (admin)", "Disco virtual na unidade do arquivo (admin)"],
+    "lblParallel", ["In parallel up to:", "Em paralelo até:"],
+    "lblParallelUnit", ["unpacked", "descompactado"],
+    "lblJobs", ["Jobs:", "Tarefas:"],
+    "btnAdmin", ["Restart as administrator", "Reiniciar como administrador"],
+    "lblChecksums", ["Checksums:", "Checksums:"],
+    "chkInternalSum", ["Internal ___checksums file", "Arquivo ___checksums interno"],
+    "chkExternalSum", ["External sidecar", "Sidecar externo"],
+    "lblAlgorithm", ["Algorithm:", "Algoritmo:"],
+    "lblSidecarWhen", ["Sidecar when", "Sidecar quando"],
+    "sizeUnpacked", ["unpacked size", "tam. descompactado"],
+    "sizePacked", ["archive size", "tam. do arquivo"],
+    "lblBetween", ["between", "entre"],
+    "sizeCueNone", ["no limit", "sem limite"],
+
+    "colStatus", ["Status", "Situação"],
+    "colPath", ["Archive", "Arquivo"],
+    "colType", ["Type", "Tipo"],
+    "colSize", ["Size", "Tamanho"],
+    "colUnpacked", ["Unpacked", "Descompactado"],
+    "colRatio", ["Ratio", "Taxa"],
+    "colMethod", ["Method", "Método"],
+    "colLevel", ["Level", "Nível"],
+    "colProtection", ["Protection", "Proteção"],
+    "colPassword", ["Password", "Senha"],
+    "colSource", ["Password from", "Origem da senha"],
+    "colArcDate", ["Archive date", "Data do arquivo"],
+    "colNewest", ["Newest item", "Item mais novo"],
+    "colInternal", ["Internal checksum", "Checksum interno"],
+    "colSidecar", ["External checksum", "Checksum externo"],
+    "colIntegrity", ["Integrity", "Integridade"],
+    "colNames", ["Name warnings", "Avisos de nomes"],
+    "colLinks", ["Hard links", "Hard links"],
+    "colDuplicate", ["Duplicate of", "Duplicado de"],
+    "dupSameFile", ["{} (same file)", "{} (mesmo arquivo)"],
+    "btnCheckDup", ["Check duplicates", "Marcar duplicados"],
+    "btnDeleteDup", ["Delete checked duplicates", "Apagar duplicados marcados"],
+    "askDeleteDup", ["{} checked duplicate(s) will be removed ({}). Each one is identical to the file named in `"Duplicate of`".`n`nContinue?", "{} duplicado(s) marcado(s) serão removidos ({}). Cada um é idêntico ao arquivo indicado em `"Duplicado de`".`n`nContinuar?"],
+    "stDupRemoved", ["Duplicate removed{}", "Duplicado removido{}"],
+    "errsDup", ["Duplicates that were not removed", "Duplicados que não foram removidos"],
+    "infoDup", ["Notes about the removed duplicates", "Observações sobre os duplicados removidos"],
+    "sbDupDone", ["Duplicates removed: {} · errors: {}.", "Duplicados removidos: {} · erros: {}."],
+    "sbScanDup", [" {} Windows duplicate(s).", " {} duplicado(s) do Windows."],
+    "sbCheckingDup", ["Comparing duplicates: {}", "Comparando duplicados: {}"],
+    "srcPresumed", ["Presumed list", "Lista presumida"],
+    "ctxToggle", ["Toggle selected ({})", "Inverter selecionados ({})"],
+    "colSizeBytes", ["Size (bytes)", "Tamanho (bytes)"],
+    "colUnpackedBytes", ["Unpacked (bytes)", "Descompactado (bytes)"],
+
+    "lblCheck", ["Check:", "Marcar:"],
+    "btnCheckCandidates", ["Candidates", "Candidatos"],
+    "btnCheckProtected", ["Protected", "Protegidos"],
+    "btnCheckAll", ["All", "Todos"],
+    "btnCheckNone", ["None", "Nenhum"],
+    "btnToggle", ["Toggle selected", "Inverter selecionados"],
+    "lblGroup", ["Group by:", "Agrupar por:"],
+    "groupNone", ["(none)", "(nenhum)"],
+    "groupBlank", ["(empty)", "(vazio)"],
+    "btnRetest", ["Retest pending", "Testar pendentes"],
+    "btnSetDate", ["Set date to newest item", "Data = item mais novo"],
+    "btnRepack", ["Recompress", "Recompactar"],
+    "btnExport", ["Export list…", "Exportar lista…"],
+    "btnLinks", ["Hard links…", "Hard links…"],
+    "btnLinksCount", ["Hard links ({})…", "Hard links ({})…"],
+    "ctxLinks", ["Show hard links ({})…", "Mostrar hard links ({})…"],
+    "linksTitle", ["{} has {} hard links (names of the same file):", "{} tem {} hard links (nomes do mesmo arquivo):"],
+    "linksPart", ["Volume {}: {}", "Volume {}: {}"],
+    "linksSingle", ["one name only", "um nome só"],
+    "linksThis", ["(this one)", "(este)"],
+    "linksUnreadable", ["the other names cannot be listed on this drive", "os outros nomes não podem ser listados nesta unidade"],
+    "linksCopyHint", ["Ctrl+C copies this message.", "Ctrl+C copia esta mensagem."],
+    "exportTitle", ["Export list", "Exportar lista"],
+    "ctxCopyPath", ["Copy path", "Copiar caminho"],
+    "ctxCopyPassword", ["Copy password", "Copiar senha"],
+    "ctxShow", ["Show in Explorer", "Mostrar no Explorer"],
+
+    "stOk", ["OK", "OK"],
+    "stPending", ["Password not found", "Senha não encontrada"],
+    "stCandidate", ["Candidate", "Candidato"],
+    "stjQueued", ["Queued", "Na fila"],
+    "stjextract", ["Extracting…", "Extraindo…"],
+    "stjprepare", ["Preparing…", "Preparando…"],
+    "stjcompress", ["Compressing…", "Compactando…"],
+    "stjtest", ["Testing…", "Testando…"],
+    "stjfinish", ["Finishing…", "Finalizando…"],
+    "stjDone", ["Done: {} → {}{}", "Concluído: {} → {}{}"],
+    "stjFailed", ["Failed: {}", "Falhou: {}"],
+    "stjCanceled", ["Canceled", "Cancelado"],
+    "stjSkippedLinks", ["Not recompressed: {} hard links", "Não recompactado: {} hard links"],
+    "stjSameFile", ["Same file as {} (hard link): recompressed there", "Mesmo arquivo que {} (hard link): recompactado lá"],
+    "stjRelinked", ["Re-linked to the new archive", "Religado ao novo arquivo"],
+    "typeMismatch", ["(extension .{}!)", "(extensão .{}!)"],
+    "encryptedShort", ["(encrypted)", "(criptografado)"],
+    "notSolid", ["not solid", "não sólido"],
+    "protNone", ["None", "Nenhuma"],
+    "protData", ["Data", "Dados"],
+    "protNames", ["Data + names", "Dados + nomes"],
+    "srcList", ["List", "Lista"],
+    "srcName", ["File name", "Nome do arquivo"],
+    "srcNameAdded", ["File name (added to the list)", "Nome do arquivo (incluída na lista)"],
+    "srcNew", ["Applied here", "Aplicada aqui"],
+    "lvl1", ["1 · Fastest", "1 · Mais rápido"],
+    "lvl2", ["2", "2"],
+    "lvl3", ["3 · Fast", "3 · Rápido"],
+    "lvl4", ["4", "4"],
+    "lvl5", ["5 · Normal", "5 · Normal"],
+    "lvl6", ["6", "6"],
+    "lvl7", ["7 · Maximum", "7 · Máximo"],
+    "lvl8", ["8 · Ultra", "8 · Ultra"],
+    "lvlUltra", ["9 · Ultra", "9 · Ultra"],
+    "lvlUltraSmall", ["≈ Ultra (dictionary ≥ data)", "≈ Ultra (dicionário ≥ dados)"],
+    "intOk", ["OK", "OK"],
+    "intBad", ["{} error(s)", "{} erro(s)"],
+    "intBadCount", ["{} wrong, {} missing", "{} divergente(s), {} ausente(s)"],
+    "intReadError", ["cannot be read", "não pôde ser lido"],
+    "intUnsupported", ["{} not available", "{} indisponível"],
+    "intNeedsDll", ["needs 7z.dll", "requer o 7z.dll"],
+    "sumList", ["(list)", "(lista)"],
+    "nNfd", ["{} decomposed (NFD)", "{} decompostos (NFD)"],
+    "nChars", ["{} with forbidden/control characters", "{} com caracteres proibidos/de controle"],
+    "nReserved", ["{} reserved names", "{} nomes reservados"],
+    "nTrailing", ["{} ending in dot/space", "{} terminando em ponto/espaço"],
+    "nMapped", ["{} Mac/WSL substitute characters", "{} caracteres substitutos Mac/WSL"],
+    "nSurrogate", ["{} invalid Unicode", "{} Unicode inválido"],
+    "nLong", ["{} paths > 259 chars when extracted (up to {})", "{} caminhos > 259 caract. ao extrair (até {})"],
+
+    "errOpen", ["Cannot open: {}", "Não abre: {}"],
+    "errNotArchive", ["Not a supported archive", "Não é um arquivo compactado suportado"],
+    "errOnlineOnly", ["Online-only file (not downloaded)", "Arquivo só online (não baixado)"],
+    "errInternal", ["Error: {}", "Erro: {}"],
+    "err7z", ["7-Zip: {}", "7-Zip: {}"],
+    "err7zStep", ["{} 7-Zip exit {}: {}", "{} 7-Zip saída {}: {}"],
+    "errStart7z", ["7z.exe did not start: {}", "o 7z.exe não iniciou: {}"],
+    "errTempFolder", ["Temporary folder: {}", "Pasta temporária: {}"],
+    "errQuotePassword", ["A password with a double quote (`") cannot be passed to 7z.exe.", "Uma senha com aspas duplas (`") não pode ser passada ao 7z.exe."],
+    "errSizeField", ["Invalid size value.", "Tamanho inválido."],
+    "errSizeRange", ["The minimum size is larger than the maximum.", "O tamanho mínimo é maior que o máximo."],
+    "errNoSpace", ["Not enough free space: {} needed", "Espaço livre insuficiente: {} necessários"],
+    "errVhd", ["Virtual disk: {}", "Disco virtual: {}"],
+    "errHash", ["Cannot hash {}: {}", "Não foi possível calcular o hash de {}: {}"],
+    "errWrite", ["Cannot write {}:`n{}", "Não foi possível gravar {}:`n{}"],
+    "errListNew", ["The new archive cannot be listed: {}", "O novo arquivo não pôde ser listado: {}"],
+    "errCompare", ["New archive differs: {} missing, {} extra, {} folders, {} streams", "Novo arquivo difere: {} ausente(s), {} a mais, {} pastas, {} fluxos"],
+    "errRenameNew", ["The new archive kept the name {}: {}", "O novo arquivo ficou com o nome {}: {}"],
+    "errRecycle", ["Recycle Bin refused {}", "A Lixeira recusou {}"],
+    "errRecycleLong", ["{}: path too long for the Recycle Bin (no short name)", "{}: caminho longo demais para a Lixeira (sem nome curto)"],
+    "noteOriginalKept", ["original kept ({})", "original mantido ({})"],
+    "binPolicy", ["Recycle Bin turned off by policy", "Lixeira desativada por política"],
+    "binNone", ["{} has no Recycle Bin (removable, network or optical drive)", "{} não tem Lixeira (unidade removível, de rede ou óptica)"],
+    "binOff", ["the Recycle Bin of {} deletes files immediately", "a Lixeira de {} exclui os arquivos na hora"],
+    "binTooSmall", ["Recycle Bin of {}: {} is larger than its maximum size ({})", "Lixeira de {}: {} é maior que o tamanho máximo dela ({})"],
+    "binFull", ["Recycle Bin of {}: {} more would overflow it ({} used of {}), older items would be lost", "Lixeira de {}: mais {} a transbordaria ({} usados de {}), itens antigos seriam perdidos"],
+    "noteMovedTo", ["original moved to {}", "original movido para {}"],
+    "notePasswordFile", ["password in {}", "senha em {}"],
+    "noteRelinked", ["{} other link(s) now point to the new archive", "{} outro(s) link(s) agora apontam para o novo arquivo"],
+    "noteLinksKept", ["{} other link(s) keep the old archive", "{} outro(s) link(s) ficaram com o arquivo antigo"],
+    "noteRelinkFailed", ["link {} not replaced: {}", "link {} não substituído: {}"],
+    "errMove", ["{} not moved: {}", "{} não movido: {}"],
+    "errReadOnlyReplace", ["read-only file: this Windows cannot replace it", "arquivo somente leitura: este Windows não consegue substituí-lo"],
+    "noteSidecarSkipped", ["sidecar not written ({})", "sidecar não gravado ({})"],
+    "errEnterFolder", ["Enter a folder.", "Informe uma pasta."],
+    "errInvalidPath", ["Invalid path:`n{}`n{}", "Caminho inválido:`n{}`n{}"],
+    "errPathLimit", ["The path exceeds the Windows limit (~32,767 characters).", "Caminho excede o limite do Windows (~32.767 caracteres)."],
+    "errFolderNotFound", ["Folder not found or inaccessible:`n{}`n{}", "Pasta não encontrada ou inacessível:`n{}`n{}"],
+    "errNotFolder", ["Not a folder:`n{}", "Não é uma pasta:`n{}"],
+    "errTooLarge", ["too large to be a checksum file ({})", "grande demais para ser um arquivo de checksum ({})"],
+    "errsScan", ["Folders that could not be read", "Pastas que não puderam ser lidas"],
+    "errsSetDate", ["Dates that could not be set", "Datas que não puderam ser ajustadas"],
+    "errsRepack", ["Archives that were not recompressed", "Arquivos que não foram recompactados"],
+    "andMore", ["… and {} more", "… e mais {}"],
+    "pathTooLongExplorer", ["Path too long for Explorer ({} characters). Copied to the clipboard.", "Caminho longo demais para o Explorer ({} caracteres). Copiado para a área de transferência."],
+    "askCloseBusy", ["Work is in progress. Stop it and close?", "Há trabalho em andamento. Interromper e fechar?"],
+
+    "sbReady", ["Ready.", "Pronto."],
+    "versionCopied", ["copied", "copiado"],
+    "sbLanguage", ["Language: English.", "Idioma: português."],
+    "sbCanceling", ["Canceling…", "Cancelando…"],
+    "sbCanceled", ["Canceled.", "Cancelado."],
+    "sbListing", ["Listing: {}", "Listando: {}"],
+    "sbInspecting", ["Inspecting {}/{}: {}", "Inspecionando {}/{}: {}"],
+    "sbHashing", ["Hashing: {}", "Calculando hash: {}"],
+    "sbScanDone", ["{} archives · {} without password found · {} candidates.", "{} arquivos · {} sem senha encontrada · {} candidatos."],
+    "sbScanStopped", ["Stopped: {} archives · {} without password found · {} candidates.", "Interrompido: {} arquivos · {} sem senha encontrada · {} candidatos."],
+    "sbRetesting", ["Retesting: {}", "Testando de novo: {}"],
+    "sbRetestDone", ["Retest done · {} still without password.", "Novo teste concluído · {} ainda sem senha."],
+    "sbDatesSet", ["Dates set: {} · errors: {} · without date: {}.", "Datas ajustadas: {} · erros: {} · sem data: {}."],
+    "sbDatesLinks", [" Skipped (hard links): {}.", " Ignorados (hard links): {}."],
+    "sbScanLinks", [" {} with hard links.", " {} com hard links."],
+    "sbExported", ["{} rows exported to {}", "{} linhas exportadas para {}"],
+    "sbRepackProgress", ["Recompressing: {}/{} finished · {} running", "Recompactando: {}/{} concluídos · {} em andamento"],
+    "sbPhaseExtract", ["Extracting: {}/{} files · {}/{}", "Extraindo: {}/{} arq. · {}/{}"],
+    "sbPhaseCompress", ["Compressing: {}/{} files · {}/{}", "Compactando: {}/{} arq. · {}/{}"],
+    "sbRepackDone", ["Recompressed: {} · failed: {} · {} → {}.", "Recompactados: {} · falhas: {} · {} → {}."],
+    "sbRepackCanceled", ["Recompression canceled · done: {} · failed: {}.", "Recompactação cancelada · concluídos: {} · falhas: {}."],
+    "sbVhdNeedsAdmin", ["A virtual disk needs administrator rights: use `"Restart as administrator`".", "Disco virtual exige administrador: use `"Reiniciar como administrador`"."],
+    "sbElevationCanceled", ["Elevation canceled.", "Elevação cancelada."],
+
+    "helpText", ["Filters (one per line, case-insensitive; # or `; starts a comment):`n`n"
+        . "• Plain line → INCLUDE: when there is at least one, only matching archives are listed.`n"
+        . "• Line starting with - or ! → EXCLUDE (exclusions win).`n"
+        . "• Ends with \ → FOLDER rule (the archive is inside a matching folder; excluded folders are not entered).`n"
+        . "• No \ in the middle → matches the NAME at any level:   *.rar   -*.part*.rar   backup\`n"
+        . "• With \ → path relative to the scanned folder:   \2024\   -\old\   docs\*.zip`n"
+        . "• Wildcards:  * anything except \   ? one character   ** anything, including \",
+        "Filtros (um por linha, sem diferenciar maiúsculas; # ou `; inicia comentário):`n`n"
+        . "• Linha comum → INCLUIR: havendo alguma, só os arquivos que combinam são listados.`n"
+        . "• Linha iniciada por - ou ! → EXCLUIR (exclusões prevalecem).`n"
+        . "• Termina com \ → regra de PASTA (o arquivo está dentro de uma pasta que combina; pastas excluídas não são varridas).`n"
+        . "• Sem \ no meio → combina com o NOME em qualquer nível:   *.rar   -*.part*.rar   backup\`n"
+        . "• Com \ → caminho relativo à pasta varrida:   \2024\   -\antigo\   docs\*.zip`n"
+        . "• Curingas:  * qualquer coisa exceto \   ? um caractere   ** qualquer coisa, inclusive \"]
+)
+
+; ----------------------------------------------------------------------------- GUI
+oUi := {}
+oMainWin := Gui("+Resize +MinSize1320x660", sAppName)
+oMainWin.SetFont("s9", "Segoe UI")
+oMainWin.OnEvent("Close", fOnClose)
+oMainWin.OnEvent("Size", fOnSize)
+oMainWin.OnEvent("DropFiles", fOnDrop)
+
+; row 1: folder
+foAddLocalized("Text", "x10 y14 w60", "lblFolder")
+oUi.edFolder := oMainWin.AddEdit("x75 y10 w600 r1")
+oUi.edFolder.OnEvent("Change", fUpdateButtonStates)
+oUi.btnBrowse := oMainWin.AddButton("x+4 yp-1 w30 h24", "…")
+oUi.btnBrowse.OnEvent("Click", fBrowseFolder)
+oUi.chkRecurse := foAddLocalized("Checkbox", "x+10 yp+4 Checked", "chkRecurse")
+oUi.btnScan := foAddLocalized("Button", "x+12 yp-5 w90 h26 Default", "btnScan")
+oUi.btnScan.OnEvent("Click", fDoScan)
+oUi.btnCancel := foAddLocalized("Button", "x+6 yp w80 h26 Disabled", "btnCancel")
+oUi.btnCancel.OnEvent("Click", (*) => (oApp.lCancel := true, fSetStatus(fsLoc("sbCanceling"))))
+
+; row 2: passwords, filters, scan options
+foAddLocalized("Text", "x10 y44", "lblPasswords")
+oUi.edPasswords := oMainWin.AddEdit("x10 y62 w260 r5 -Wrap +HScroll")
+oUi.edPasswords.OnEvent("LoseFocus", (*) => fSavePasswords())
+foAddLocalized("Text", "x280 y44", "lblRules")
+oUi.edRules := oMainWin.AddEdit("x280 y62 w300 r5 -Wrap +HScroll", "-System Volume Information\`n-$RECYCLE.BIN\")
+oUi.btnRulesHelp := foAddLocalized("Button", "x585 y61 w26 h22", "btnRulesHelp")
+oUi.btnRulesHelp.OnEvent("Click", fShowRulesHelp)
+oUi.chkInclFolders := foAddLocalized("Checkbox", "x625 y62", "chkInclFolders")
+oUi.chkInclFolders.OnEvent("Click", (*) => fRefreshNewest())
+oUi.chkIntegrity := foAddLocalized("Checkbox", "x625 y82", "chkIntegrity")
+oUi.chkVerifyInternal := foAddLocalized("Checkbox", "x625 y102", "chkVerifyInternal")
+oUi.chkVerifyExternal := foAddLocalized("Checkbox", "x625 y122", "chkVerifyExternal")
+oUi.chkDebugLog := foAddLocalized("Checkbox", "x900 y62", "chkDebugLog")
+oUi.chkDebugLog.OnEvent("Click", (*) => fSetDebug(oUi.chkDebugLog.Value))
+oUi.lblEngine := oMainWin.AddText("x625 y146 w420 cGray", "")
+foAddLocalized("Text", "x900 y92", "lblHardLinks")
+oUi.ddlHardLinks := foAddLocalizedList("x900 y110 w320", ["hlAll", "hlSkip", "hlCopy"])
+
+; row 3: recompress options
+oUi.grpRepack := foAddLocalized("GroupBox", "x10 y160 w1260 h112", "grpRepack")
+foAddLocalized("Text", "x22 y182", "lblPwdMode")
+oUi.rdoPwdRemove := foAddLocalized("Radio", "x+8 yp Checked Group", "rdoPwdRemove")
+oUi.rdoPwdNew := foAddLocalized("Radio", "x+12 yp", "rdoPwdNew")
+oUi.edNewPwd := oMainWin.AddEdit("x+4 yp-3 w150 r1 Password")
+oUi.chkEncryptNames := foAddLocalized("Checkbox", "x+10 yp+3", "chkEncryptNames")
+for oControl in [oUi.rdoPwdRemove, oUi.rdoPwdNew]
+    oControl.OnEvent("Click", fUpdateButtonStates)
+oUi.edNewPwd.OnEvent("Change", fUpdateButtonStates)
+foAddLocalized("Text", "x+24 yp", "lblDateMode")
+oUi.ddlDateMode := foAddLocalizedList("x+6 yp-3 w190", ["dateNewest", "dateOriginal"])
+foAddLocalized("Text", "x+18 yp+3", "lblOriginal")
+oUi.ddlOriginal := foAddLocalizedList("x+6 yp-3 w260", ["origRecycle", "origMove", "origDelete"])
+
+foAddLocalized("Text", "x22 y212", "lblTempMode")
+oUi.ddlTempMode := foAddLocalizedList("x+8 yp-3 w230", ["tempSystem", "tempSameFolder", "tempVhdSystem", "tempVhdSameDrive"])
+oUi.ddlTempMode.OnEvent("Change", fUpdateButtonStates)
+foAddLocalized("Text", "x+18 yp+3", "lblParallel")
+oUi.edParallel := oMainWin.AddEdit("x+6 yp-3 w70 r1", "256m")
+oUi.btnParUp := oMainWin.AddButton("x+1 yp w20 h22", "▲")
+oUi.btnParDown := oMainWin.AddButton("x+1 yp w20 h22", "▼")
+oUi.btnParUp.OnEvent("Click", (*) => fStepSizeField(oUi.edParallel, 1))
+oUi.btnParDown.OnEvent("Click", (*) => fStepSizeField(oUi.edParallel, -1))
+oUi.edParallel.OnEvent("Focus", (*) => fOnSizeFieldFocus(oUi.edParallel, true))
+oUi.edParallel.OnEvent("LoseFocus", (*) => fOnSizeFieldFocus(oUi.edParallel, false))
+foAddLocalized("Text", "x+6 yp+3", "lblParallelUnit")
+foAddLocalized("Text", "x+18 yp", "lblJobs")
+oUi.ddlJobs := oMainWin.AddDropDownList("x+6 yp-3 w50", ["1", "2", "4", "8", "16", "32", "64"])
+oUi.ddlJobs.Value := 3
+
+foAddLocalized("Text", "x22 y242", "lblChecksums")
+oUi.chkInternalSum := foAddLocalized("Checkbox", "x+8 yp Checked", "chkInternalSum")
+oUi.chkExternalSum := foAddLocalized("Checkbox", "x+12 yp Checked", "chkExternalSum")
+oUi.chkExternalSum.OnEvent("Click", fUpdateButtonStates)
+foAddLocalized("Text", "x+14 yp", "lblAlgorithm")
+aAlgorithmNames := []
+for sAlgorithmName in aAlgorithmOrder
+    aAlgorithmNames.Push(oAlgorithms[sAlgorithmName].sDisplay)
+oUi.ddlAlgorithm := oMainWin.AddDropDownList("x+6 yp-3 w90", aAlgorithmNames)
+oUi.ddlAlgorithm.Value := 4   ; SHA-256
+foAddLocalized("Text", "x+16 yp+3", "lblSidecarWhen")
+oUi.ddlSizeBase := foAddLocalizedList("x+6 yp-3 w120", ["sizeUnpacked", "sizePacked"])
+foAddLocalized("Text", "x+6 yp+3", "lblBetween")
+oUi.edMinSize := oMainWin.AddEdit("x+6 yp-3 w70 r1")
+oUi.btnMinUp := oMainWin.AddButton("x+1 yp w20 h22", "▲")
+oUi.btnMinDown := oMainWin.AddButton("x+1 yp w20 h22", "▼")
+oUi.btnSizeSwap := oMainWin.AddButton("x+4 yp w24 h22", "⇄")
+oUi.edMaxSize := oMainWin.AddEdit("x+4 yp w70 r1")
+oUi.btnMaxUp := oMainWin.AddButton("x+1 yp w20 h22", "▲")
+oUi.btnMaxDown := oMainWin.AddButton("x+1 yp w20 h22", "▼")
+for oSizeEdit in [oUi.edMinSize, oUi.edMaxSize] {
+    oSizeEdit.OnEvent("Focus", fOnSizeFieldFocus.Bind(oSizeEdit, true))
+    oSizeEdit.OnEvent("LoseFocus", fOnSizeFieldFocus.Bind(oSizeEdit, false))
+    oSizeEdit.OnEvent("Change", fUpdateButtonStates)
+}
+oUi.btnMinUp.OnEvent("Click", (*) => fStepSizeField(oUi.edMinSize, 1))
+oUi.btnMinDown.OnEvent("Click", (*) => fStepSizeField(oUi.edMinSize, -1))
+oUi.btnMaxUp.OnEvent("Click", (*) => fStepSizeField(oUi.edMaxSize, 1))
+oUi.btnMaxDown.OnEvent("Click", (*) => fStepSizeField(oUi.edMaxSize, -1))
+oUi.btnSizeSwap.OnEvent("Click", fSwapSizeFields)
+for oButton in [oUi.btnParUp, oUi.btnParDown, oUi.btnMinUp, oUi.btnMinDown, oUi.btnMaxUp, oUi.btnMaxDown, oUi.btnSizeSwap]
+    oButton.SetFont("s10 bold")
+
+; grid
+iGridTop := 282
+aColumnTitles := []
+for sColumnKey in aColumnKeys
+    aColumnTitles.Push(fsLoc(sColumnKey))
+aColumnTitles.Push("#", "bytes", "unpacked", "ratio")
+oUi.lv := oMainWin.AddListView("x10 y" iGridTop " w1260 h300 Checked Grid +LV0x10000", aColumnTitles)
+oUi.lv.ModifyCol(iIndexColumn, "0 Integer")
+oUi.lv.ModifyCol(iColLinks, "Integer")
+oUi.lv.ModifyCol(iSizeSortColumn, "0 Float")
+oUi.lv.ModifyCol(iUnpackedSortColumn, "0 Float")
+oUi.lv.ModifyCol(iRatioSortColumn, "0 Float")
+oUi.lv.OnEvent("ItemCheck", fUpdateButtonStates)
+oUi.lv.OnEvent("ItemSelect", fOnGridSelect)
+oUi.lv.OnEvent("ColClick", fOnGridColumnClick)
+oUi.lv.OnEvent("ContextMenu", fGridContextMenu)
+oUi.lv.OnEvent("DoubleClick", (poLv, piRow) => piRow ? fShowInExplorer(foRowAt(piRow).sPath) : 0)
+oUi.lv.OnNotify(-12, fOnGridCustomDraw)   ; NM_CUSTOMDRAW: striped rows
+
+; bottom buttons
+oUi.lblCheck := foAddLocalized("Text", "x10 y600", "lblCheck")
+oUi.btnCheckCandidates := foAddLocalized("Button", "x+6 yp-5 w90 h26", "btnCheckCandidates")
+oUi.btnCheckProtected := foAddLocalized("Button", "x+4 yp w90 h26", "btnCheckProtected")
+oUi.btnCheckAll := foAddLocalized("Button", "x+4 yp w60 h26", "btnCheckAll")
+oUi.btnCheckNone := foAddLocalized("Button", "x+4 yp w60 h26", "btnCheckNone")
+oUi.btnToggle := foAddLocalized("Button", "x+4 yp w115 h26", "btnToggle")
+oUi.btnCheckCandidates.OnEvent("Click", (*) => fCheckRows("candidates"))
+oUi.btnCheckProtected.OnEvent("Click", (*) => fCheckRows("protected"))
+oUi.btnCheckAll.OnEvent("Click", (*) => fCheckRows("all"))
+oUi.btnCheckNone.OnEvent("Click", (*) => fCheckRows("none"))
+oUi.btnToggle.OnEvent("Click", fToggleSelectedChecks)
+oUi.lblGroup := foAddLocalized("Text", "x+14 yp+5", "lblGroup")
+oUi.ddlGroup := oMainWin.AddDropDownList("x+6 yp-3 w115", [])
+oUi.ddlGroup.OnEvent("Change", (*) => fApplyGrouping())
+oUi.btnRetest := foAddLocalized("Button", "x+12 yp-1 w110 h26", "btnRetest")
+oUi.btnRetest.OnEvent("Click", fDoRetest)
+oUi.btnSetDate := foAddLocalized("Button", "x+4 yp w155 h26", "btnSetDate")
+oUi.btnSetDate.OnEvent("Click", fDoSetDate)
+oUi.btnRepack := foAddLocalized("Button", "x+4 yp w110 h26", "btnRepack")
+oUi.btnRepack.OnEvent("Click", fStartRepack)
+oUi.btnExport := foAddLocalized("Button", "x+4 yp w105 h26", "btnExport")
+oUi.btnExport.OnEvent("Click", fDoExport)
+oUi.btnLinks := foAddLocalized("Button", "x+4 yp w115 h26", "btnLinksCount")
+oUi.btnLinks.OnEvent("Click", (*) => fShowHardLinks(foSelectedRow()))
+; bottom-right corner strip: "Restart as administrator" (red text: a button cannot have a text colour),
+; then the language selector in the corner
+oMainWin.SetFont("s9 Bold cRed")
+oUi.btnAdmin := foAddLocalized("Text", "x1069 y634 w200 h23 Border Center 0x200", "btnAdmin")   ; SS_CENTERIMAGE
+oMainWin.SetFont("s9 Norm cDefault")
+oUi.ddlLang := oMainWin.AddDropDownList("x1275 y635 w95 Choose1", ["English", "Português"])
+oUi.btnAdmin.OnEvent("Click", fRelaunchAdmin)
+; bottom-left of the same strip: Windows duplicates ("name (1).zip")
+oUi.btnCheckDup := foAddLocalized("Button", "x10 y634 w130 h26", "btnCheckDup")
+oUi.btnDeleteDup := foAddLocalized("Button", "x+4 yp w180 h26", "btnDeleteDup")
+oUi.btnCheckDup.OnEvent("Click", (*) => fCheckRows("duplicates"))
+oUi.btnDeleteDup.OnEvent("Click", fDeleteDuplicates)
+oUi.ddlLang.OnEvent("Change", (*) => fSetLanguage(oUi.ddlLang.Value = 2 ? "pt" : "en"))
+oUi.statusBar := oMainWin.AddStatusBar()
+
+if (!A_IsCompiled && FileExist(A_ScriptDir "\" sAppName ".ico"))
+    TraySetIcon(A_ScriptDir "\" sAppName ".ico")
+fLoadSettings()
+fParseCommandLine()
+fApplyLanguage()
+C7z.fLocate()
+fShowEngineInfo()
+fSetDebug(oUi.chkDebugLog.Value)
+oMainWin.Show("w1380 h720")
+fUpdateButtonStates()
+fSetupStatusVersion()
+OnMessage(0x100, fOnGridKeyDown)   ; WM_KEYDOWN: Space on several selected rows
+fSetStatus(fsLoc("sbReady"))
+OnExit(fOnExitCleanup)
+
+; ----------------------------------------------------------------------------- language
+; Returns the UI text for a key in the current language, filling its {} placeholders.
+;   psKey - oStrings key (unknown keys are returned as-is); paParams - values for the placeholders
+;   (integers get the thousands separator).
+fsLoc(psKey, paParams*) {
+    aTexts := oStrings.Has(psKey) ? oStrings[psKey] : [psKey, psKey]
+    sTemplate := aTexts[oApp.sLang = "pt" ? 2 : 1]
+    if !paParams.Length
+        return sTemplate
+    aDisplayParams := []
+    for xParam in paParams
+        aDisplayParams.Push(xParam is Integer ? fsFormatNumber(xParam) : xParam)
+    return Format(sTemplate, aDisplayParams*)
+}
+
+; Renders a stored note [key, params...] in the current language (params that are keys are translated).
+;   paNote - array, or "" (renders as "").
+fsNoteText(paNote) {
+    if !IsObject(paNote)
+        return paNote
+    aParams := []
+    for iIndex, xParam in paNote
+        if (iIndex > 1)
+            aParams.Push(xParam is String && oStrings.Has(xParam) ? fsLoc(xParam) : xParam)
+    return fsLoc(paNote[1], aParams*)
+}
+
+; Creates a main-window control with a translatable text (sized for the longer translation).
+;   psControlType - AHK control type; psOptions - GUI options; psKey - oStrings key.
+foAddLocalized(psControlType, psOptions, psKey) {
+    sLongest := StrLen(oStrings[psKey][1]) >= StrLen(oStrings[psKey][2]) ? oStrings[psKey][1] : oStrings[psKey][2]
+    oControl := oMainWin.Add(psControlType, psOptions, sLongest)
+    oControl.Text := fsLoc(psKey)
+    oApp.aLocalized.Push([oControl, psKey])
+    return oControl
+}
+
+; Creates a drop-down list with translatable items; the first item starts selected.
+;   psOptions - GUI options; paItemKeys - oStrings keys of the items.
+foAddLocalizedList(psOptions, paItemKeys) {
+    aItemTexts := []
+    for sItemKey in paItemKeys
+        aItemTexts.Push(fsLoc(sItemKey))
+    oDropDown := oMainWin.AddDropDownList(psOptions " Choose1", aItemTexts)
+    oApp.aLocalizedLists.Push([oDropDown, paItemKeys])
+    return oDropDown
+}
+
+; Switches the UI language.
+;   psLang - "en" or "pt".
+fSetLanguage(psLang) {
+    oApp.sLang := psLang
+    fApplyLanguage()
+    fShowEngineInfo()
+    fSetStatus(fsLoc("sbLanguage"))
+}
+
+; Re-applies all texts (controls, lists, grid headers, title) and re-renders the grid.
+fApplyLanguage() {
+    for aPair in oApp.aLocalized
+        aPair[1].Text := fsLoc(aPair[2])
+    for aPair in oApp.aLocalizedLists {
+        oDropDown := aPair[1], iSelectedIndex := oDropDown.Value
+        aItemTexts := []
+        for sItemKey in aPair[2]
+            aItemTexts.Push(fsLoc(sItemKey))
+        oDropDown.Delete(), oDropDown.Add(aItemTexts), oDropDown.Value := iSelectedIndex
+    }
+    for oSizeEdit in [oUi.edMinSize, oUi.edMaxSize]
+        SendMessage(0x1501, 1, StrPtr(fsLoc("sizeCueNone")), oSizeEdit)   ; EM_SETCUEBANNER
+    SendMessage(0x1501, 1, StrPtr(fsLoc("cueNewPwd")), oUi.edNewPwd)
+    for iColumnNumber, sColumnKey in aColumnKeys
+        oUi.lv.ModifyCol(iColumnNumber, , fsLoc(sColumnKey))
+    ; "Group by" list: none + the groupable columns
+    iGroupChoice := oUi.ddlGroup.Value
+    aGroupItems := [fsLoc("groupNone")]
+    for iColumnNumber in faGroupableColumns()
+        aGroupItems.Push(fsLoc(aColumnKeys[iColumnNumber]))
+    oUi.ddlGroup.Delete(), oUi.ddlGroup.Add(aGroupItems), oUi.ddlGroup.Value := iGroupChoice ? iGroupChoice : 1
+    oMainWin.Title := fsLoc("appTitle")
+    if oApp.aRows.Length
+        fRebuildGrid()
+    else
+        fApplyColumnLayout()
+    fUpdateLinksButton()
+}
+
+; Columns offered in "Group by".
+faGroupableColumns() => [iColStatus, iColType, 7, iColLevel, 9, iColPassword, 11, 14, 15, 16, iColNames, iColLinks, iColDuplicate]
+
+; Shows which 7-Zip files are used (or which are missing) under the scan options.
+fShowEngineInfo() {
+    sDll := C7z.sDllPath != "" ? C7z.sDllPath : fsLoc("engineMissing")
+    sExe := C7z.sExePath != "" ? C7z.sExePath : fsLoc("engineMissing")
+    oUi.lblEngine.Text := fsLoc("engineInfo", sDll, sExe) (oApp.sEngine = "exe" ? " " fsLoc("engineExeMode") : "")
+    oUi.lblEngine.Opt((C7z.sExePath = "" || (C7z.sDllPath = "" && oApp.sEngine = "dll")) ? "cRed" : "cGray")
+}
+
+; ----------------------------------------------------------------------------- layout / window events
+; Main window "Size" event.
+fOnSize(poGuiObj, piMinMax, piWidth, piHeight) {
+    if (piMinMax = -1)
+        return
+    oUi.edFolder.Move(, , piWidth - 476)
+    oUi.btnBrowse.Move(piWidth - 396)
+    oUi.chkRecurse.Move(piWidth - 354)
+    oUi.btnScan.Move(piWidth - 186)
+    oUi.btnCancel.Move(piWidth - 90)
+    fLayoutStatusParts(piWidth)
+    oUi.grpRepack.Move(, , piWidth - 20)
+    iFootY := piHeight - 23 - 30               ; bottom strip, above the status bar
+    oUi.ddlLang.Move(piWidth - 10 - 95, iFootY)
+    oUi.btnAdmin.Move(piWidth - 10 - 95 - 6 - 200, iFootY)
+    oUi.btnCheckDup.Move(, iFootY - 1), oUi.btnDeleteDup.Move(, iFootY - 1)
+    iButtonY := iFootY - 36
+    oUi.lv.Move(, , piWidth - 20, iButtonY - iGridTop - 6)
+    for oControl in [oUi.btnCheckCandidates, oUi.btnCheckProtected, oUi.btnCheckAll, oUi.btnCheckNone, oUi.btnToggle
+            , oUi.ddlGroup, oUi.btnRetest, oUi.btnSetDate, oUi.btnRepack, oUi.btnExport, oUi.btnLinks]
+        oControl.Move(, iButtonY)
+    oUi.lblCheck.Move(, iButtonY + 5), oUi.lblGroup.Move(, iButtonY + 5)
+    oUi.ddlGroup.Move(, iButtonY + 2)
+}
+
+; "DropFiles": a folder fills the folder field (a file means its folder).
+fOnDrop(poGuiObj, poDroppedOn, paFileList, piPosX, piPosY) {
+    if oApp.lBusy
+        return
+    sDropped := paFileList[1]
+    oUi.edFolder.Value := InStr(FileExist(sDropped), "D") ? sDropped : fsParentPath(sDropped)
+    fUpdateButtonStates()
+}
+
+; Command line: the first existing path fills the folder field (a file means its folder).
+fParseCommandLine() {
+    for sArgument in A_Args {
+        sAttributes := FileExist(sArgument)
+        if (sAttributes = "")
+            continue
+        oUi.edFolder.Value := InStr(sAttributes, "D") ? sArgument : fsParentPath(sArgument)
+        break
+    }
+    flEnablePathAutoComplete(oUi.edFolder)
+}
+
+; Enables the Windows folder autocomplete on a path field.
+flEnablePathAutoComplete(poEditControl) {
+    static iComReady := DllCall("ole32\CoInitialize", "Ptr", 0)
+    return DllCall("shlwapi\SHAutoComplete", "Ptr", poEditControl.Hwnd, "UInt", 0x20 | 0x10000000, "Int") = 0
+}
+
+; "…" button: folder picker (starts at the folder in the field, or at "This PC" expanded).
+fBrowseFolder(*) {
+    sChosen := CFolderPicker.fsPick(oMainWin, Trim(oUi.edFolder.Value, " `t`""), fsLoc("pickFolder"))
+    if (sChosen != "")
+        oUi.edFolder.Value := sChosen
+    fUpdateButtonStates()
+}
+
+fSetStatus(psMessage) => oUi.statusBar.SetText(" " psMessage, 1)
+
+; ----------------------------------------------------------------------------- status bar: version
+; Part 2 of the status bar holds the version number, right-aligned. Over its text: tooltip "name version —
+; date"; a click there copies the same text. The size grip (bottom-right corner) never counts.
+fsVersionInfo() => sAppName " " sAppVersion " — " sAppDate
+
+fSetupStatusVersion() {
+    oUi.statusBar.OnEvent("Click", fOnStatusClick)
+    OnMessage(0x200, fOnStatusMouseMove)   ; WM_MOUSEMOVE
+}
+
+; Sizes the parts: the version part is as wide as its text plus the size grip.
+;   piWidth - client width in GUI units (as the Size event gives it).
+fLayoutStatusParts(piWidth) {
+    fScale := A_ScreenDPI / 96
+    iVersion := Round((fiStatusTextWidth(sAppVersion) + 16 + DllCall("GetSystemMetrics", "Int", 2)) / fScale)   ; SM_CXVSCROLL
+    oUi.statusBar.SetParts(Max(50, piWidth - iVersion))
+    oUi.statusBar.SetText("`t`t" sAppVersion, 2)   ; two tabs = right-aligned
+}
+
+; Width in pixels of a text in the status bar's font.
+fiStatusTextWidth(psText) {
+    hWnd := oUi.statusBar.Hwnd
+    hFont := SendMessage(0x31, 0, 0, hWnd)   ; WM_GETFONT
+    hDC := DllCall("GetDC", "Ptr", hWnd, "Ptr")
+    hOld := DllCall("SelectObject", "Ptr", hDC, "Ptr", hFont, "Ptr")
+    oSize := Buffer(8, 0)
+    DllCall("GetTextExtentPoint32W", "Ptr", hDC, "Str", psText, "Int", StrLen(psText), "Ptr", oSize)
+    DllCall("SelectObject", "Ptr", hDC, "Ptr", hOld)
+    DllCall("ReleaseDC", "Ptr", hWnd, "Ptr", hDC)
+    return NumGet(oSize, 0, "Int")
+}
+
+; True when the mouse pointer is over the version text itself (not elsewhere in the status bar, not over
+; the size grip).
+flOverVersionText() {
+    hWnd := oUi.statusBar.Hwnd
+    oPoint := Buffer(8, 0)
+    DllCall("GetCursorPos", "Ptr", oPoint)
+    if (DllCall("WindowFromPoint", "Int64", NumGet(oPoint, 0, "Int64"), "Ptr") != hWnd)
+        return false
+    DllCall("ScreenToClient", "Ptr", hWnd, "Ptr", oPoint)
+    iX := NumGet(oPoint, 0, "Int"), iY := NumGet(oPoint, 4, "Int")
+    oRect := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", hWnd, "Ptr", oRect)
+    iGripLeft := NumGet(oRect, 8, "Int") - DllCall("GetSystemMetrics", "Int", 2)
+    if !SendMessage(0x40A, 1, oRect, hWnd)   ; SB_GETRECT, part 2 (0-based 1)
+        return false
+    iRight := Min(NumGet(oRect, 8, "Int"), iGripLeft) - 2
+    iLeft := iRight - fiStatusTextWidth(sAppVersion) - 6
+    return iX >= iLeft && iX < iRight && iY >= NumGet(oRect, 4, "Int") && iY < NumGet(oRect, 12, "Int")
+}
+
+fOnStatusMouseMove(pwParam, plParam, piMsg, phWnd) {
+    if (phWnd = oUi.statusBar.Hwnd)
+        fUpdateVersionTip()
+}
+
+; Shows or hides the version tooltip; while shown, a timer hides it once the pointer leaves the text.
+fUpdateVersionTip() {
+    static lShown := false
+    lOver := flOverVersionText()
+    if (lOver && !lShown)
+        ToolTip(fsVersionInfo(), , , 19)
+    else if (!lOver && lShown)
+        ToolTip(, , , 19)
+    lShown := lOver
+    SetTimer(fUpdateVersionTip, lOver ? 200 : 0)
+}
+
+; Status bar click (button released over the bar, so a drag on the size grip never gets here): copies
+; the version text when the click is over it.
+fOnStatusClick(poControl, piPart) {
+    if (piPart != 2 || !flOverVersionText())
+        return
+    A_Clipboard := fsVersionInfo()
+    ToolTip(fsVersionInfo() "  ✓ " fsLoc("versionCopied"), , , 19)
+}
+
+; Shows progress in the status bar, at most every 150 ms.
+fShowProgress(psText) {
+    if (A_TickCount - oApp.iLastTick < 150)
+        return
+    oApp.iLastTick := A_TickCount
+    fSetStatus(StrLen(psText) > 220 ? SubStr(psText, 1, 100) "…" SubStr(psText, -119) : psText)
+}
+
+; Every input control except Cancel, for fSetBusy.
+faInputControls() => [oUi.edFolder, oUi.btnBrowse, oUi.chkRecurse, oUi.btnScan, oUi.ddlLang, oUi.edPasswords, oUi.edRules
+    , oUi.btnRulesHelp, oUi.chkInclFolders, oUi.chkIntegrity, oUi.chkVerifyInternal, oUi.chkVerifyExternal, oUi.chkDebugLog
+    , oUi.rdoPwdRemove, oUi.rdoPwdNew, oUi.edNewPwd, oUi.chkEncryptNames, oUi.ddlDateMode, oUi.ddlOriginal
+    , oUi.ddlTempMode, oUi.edParallel, oUi.btnParUp, oUi.btnParDown, oUi.ddlJobs, oUi.btnAdmin
+    , oUi.chkInternalSum, oUi.chkExternalSum, oUi.ddlAlgorithm, oUi.ddlSizeBase, oUi.edMinSize, oUi.btnMinUp
+    , oUi.btnMinDown, oUi.btnSizeSwap, oUi.edMaxSize, oUi.btnMaxUp, oUi.btnMaxDown
+    , oUi.btnCheckCandidates, oUi.btnCheckProtected, oUi.btnCheckAll, oUi.btnCheckNone, oUi.btnToggle, oUi.ddlGroup
+    , oUi.btnRetest, oUi.btnSetDate, oUi.btnRepack, oUi.btnExport, oUi.ddlHardLinks, oUi.btnLinks, oUi.btnCheckDup, oUi.btnDeleteDup]
+
+; Enables/disables every input control around long operations (only Cancel stays active).
+fSetBusy(plBusy) {
+    oApp.lBusy := plBusy
+    if plBusy
+        oApp.lCancel := false
+    for oControl in faInputControls()
+        oControl.Enabled := !plBusy
+    oUi.btnCancel.Enabled := plBusy
+    if !plBusy
+        fUpdateButtonStates()
+}
+
+; Enables each action button only when it can act (no "missing X" message boxes).
+fUpdateButtonStates(*) {
+    if (oApp.lBusy || oApp.lBulkCheck)
+        return
+    oUi.btnScan.Enabled := flIsExistingFolder(oUi.edFolder.Value) && (oApp.sEngine = "exe" ? C7z.sExePath != "" : C7z.sDllPath != "")
+    iChecked := 0, iCheckedOpen := 0, iPending := 0, iDated := 0, iDuplicates := 0, iCheckedDuplicates := 0
+    for oRow in oApp.aRows
+        iPending += oRow.lPending, iDuplicates += oRow.sDuplicateOf != ""
+    for iIndex in faCheckedIndexes() {
+        oRow := oApp.aRows[iIndex], iChecked++
+        iCheckedDuplicates += oRow.sDuplicateOf != ""
+        iCheckedOpen += oRow.lListed && !oRow.lPending
+        iDated += oRow.tNewestFiles > 0 || oRow.tNewestAll > 0
+    }
+    lNeedsAdmin := oUi.ddlTempMode.Value >= 3 && !A_IsAdmin
+    lPasswordOk := oUi.rdoPwdRemove.Value || oUi.edNewPwd.Value != ""
+    oUi.chkEncryptNames.Enabled := oUi.rdoPwdNew.Value
+    lSizesOk := foParseSize(oUi.edMinSize.Value).lOk && foParseSize(oUi.edMaxSize.Value).lOk && foParseSize(oUi.edParallel.Value).lOk
+    oUi.btnRepack.Enabled := iCheckedOpen > 0 && C7z.sExePath != "" && !lNeedsAdmin && lPasswordOk && lSizesOk
+    oUi.btnSetDate.Enabled := iDated > 0
+    oUi.btnRetest.Enabled := iPending > 0
+    oUi.btnCheckDup.Enabled := iDuplicates > 0
+    oUi.btnDeleteDup.Enabled := iCheckedDuplicates > 0
+    oUi.btnAdmin.Visible := !A_IsAdmin
+    oUi.btnAdmin.Enabled := !A_IsAdmin
+    lHasRows := oUi.lv.GetCount() > 0
+    for oButton in [oUi.btnCheckCandidates, oUi.btnCheckProtected, oUi.btnCheckAll, oUi.btnCheckNone, oUi.btnExport]
+        oButton.Enabled := lHasRows
+    oUi.btnToggle.Enabled := oUi.lv.GetNext(0) > 0
+    oUi.btnSizeSwap.Enabled := (Trim(oUi.edMinSize.Value) = "") != (Trim(oUi.edMaxSize.Value) = "")
+    fUpdateLinksButton()
+    if lNeedsAdmin
+        fSetStatus(fsLoc("sbVhdNeedsAdmin"))
+}
+
+; Tells whether a typed path is an existing folder.
+flIsExistingFolder(psPath) {
+    sIgnoredError := ""
+    return fsNormalizeRoot(psPath, &sIgnoredError) != ""
+}
+
+; Shows up to 20 errors in a message box.
+;   paErrors - array of strings; psTitleKey - oStrings key of the first line.
+fShowErrors(paErrors, psTitleKey := "errsScan") {
+    if !paErrors.Length
+        return
+    oMainWin.Opt("+OwnDialogs")
+    sMessage := ""
+    for sErrorLine in paErrors {
+        if (A_Index > 20) {
+            sMessage .= "`n" fsLoc("andMore", paErrors.Length - 20)
+            break
+        }
+        sMessage .= "`n• " sErrorLine
+    }
+    MsgBox(fsLoc(psTitleKey) " (" paErrors.Length "):" sMessage, fsLoc("appTitle"), "Icon!")
+}
+
+; "?" button of the filter box.
+fShowRulesHelp(*) {
+    oMainWin.Opt("+OwnDialogs")
+    MsgBox(fsLoc("helpText"), fsLoc("appTitle"), "Iconi")
+}
+
+; "Restart as administrator": saves the settings and reopens the script through UAC with the folder.
+fRelaunchAdmin(*) {
+    fSaveSettings()
+    sArguments := Trim(oUi.edFolder.Value) != "" ? " " fsQuoteArgument(oUi.edFolder.Value) : ""
+    sScriptCommand := A_IsCompiled ? fsQuoteArgument(A_ScriptFullPath) : fsQuoteArgument(A_AhkPath) " " fsQuoteArgument(A_ScriptFullPath)
+    try Run("*RunAs " sScriptCommand sArguments)
+    catch {
+        fSetStatus(fsLoc("sbElevationCanceled"))
+        return
+    }
+    ExitApp
+}
+
+; Window close: stops the work, saves the settings, detaches the VHDs, exits.
+fOnClose(*) {
+    if (oApp.lBusy) {
+        oMainWin.Opt("+OwnDialogs")
+        if (MsgBox(fsLoc("askCloseBusy"), fsLoc("appTitle"), "YesNo Icon?") != "Yes")
+            return true
+        oApp.lCancel := true
+        if IsObject(oApp.oRun)
+            fCancelRun()
+    }
+    ExitApp
+}
+
+; OnExit: saves the settings and removes temporary virtual disks and folders.
+fOnExitCleanup(*) {
+    try fSaveSettings()
+    try fCancelRun()
+    try CVhd.fDetachAll()
+    try C7z.fRemoveTemp()
+}
+
+; True when a file exists and is not empty.
+flUsableFile(psPath) {
+    try return FileGetSize(psPath) > 0
+    return false
+}
+
+; ----------------------------------------------------------------------------- settings (INI)
+; Loads the settings and the password list (the built-in list is written the first time).
+fLoadSettings() {
+    oApp.sLang := IniRead(sIniPath, "Settings", "Lang", "en") = "pt" ? "pt" : "en"
+    oApp.sLang := "en"   ; the interface always starts in English (Portuguese stays in the list)
+    oApp.sEngine := IniRead(sIniPath, "Settings", "Engine", "dll") = "exe" ? "exe" : "dll"
+    oUi.edFolder.Value := IniRead(sIniPath, "Settings", "Folder", "")
+    sRules := IniRead(sIniPath, "Settings", "Rules", "")
+    if (sRules != "")
+        oUi.edRules.Value := StrReplace(sRules, "|", "`n")
+    for aSetting in faCheckboxSettings()
+        aSetting[1].Value := Integer(IniRead(sIniPath, "Settings", aSetting[2], aSetting[1].Value))
+    if Integer(IniRead(sIniPath, "Settings", "PwdNew", 0))
+        oUi.rdoPwdNew.Value := 1
+    for aSetting in faListSettings() {
+        iValue := Integer(IniRead(sIniPath, "Settings", aSetting[2], aSetting[1].Value))
+        if (iValue >= 1)
+            try aSetting[1].Value := iValue
+    }
+    for aSetting in faTextSettings()
+        aSetting[1].Value := IniRead(sIniPath, "Settings", aSetting[2], aSetting[1].Value)
+    aBoxLines := []
+    for sPassword in faLoadPasswords()
+        aBoxLines.Push(StrReplace(sPassword, "|", "\|"))
+    oUi.edPasswords.Value := fsJoinArray(aBoxLines, "`r`n")
+}
+
+faCheckboxSettings() => [[oUi.chkDebugLog, "DebugLog"], [oUi.chkRecurse, "Recurse"], [oUi.chkInclFolders, "IncludeFolders"], [oUi.chkIntegrity, "TestIntegrity"]
+    , [oUi.chkVerifyInternal, "VerifyInternal"], [oUi.chkVerifyExternal, "VerifyExternal"], [oUi.chkEncryptNames, "EncryptNames"]
+    , [oUi.chkInternalSum, "InternalChecksum"], [oUi.chkExternalSum, "ExternalChecksum"]]
+faListSettings() => [[oUi.ddlDateMode, "DateMode"], [oUi.ddlOriginal, "OriginalAction"], [oUi.ddlHardLinks, "HardLinks"], [oUi.ddlTempMode, "TempMode"]
+    , [oUi.ddlJobs, "Jobs"], [oUi.ddlAlgorithm, "Algorithm"], [oUi.ddlSizeBase, "SidecarSizeBase"]]
+faTextSettings() => [[oUi.edParallel, "ParallelUpTo"], [oUi.edMinSize, "SidecarMin"], [oUi.edMaxSize, "SidecarMax"]]
+
+; Saves the settings (the new password typed for recompression is never saved).
+fSaveSettings() {
+    IniWrite(oApp.sLang, sIniPath, "Settings", "Lang")
+    IniWrite(oApp.sEngine, sIniPath, "Settings", "Engine")
+    IniWrite(Trim(oUi.edFolder.Value), sIniPath, "Settings", "Folder")
+    IniWrite(StrReplace(StrReplace(oUi.edRules.Value, "`r`n", "|"), "`n", "|"), sIniPath, "Settings", "Rules")
+    for aSetting in faCheckboxSettings()
+        IniWrite(aSetting[1].Value, sIniPath, "Settings", aSetting[2])
+    IniWrite(oUi.rdoPwdNew.Value, sIniPath, "Settings", "PwdNew")
+    for aSetting in faListSettings()
+        IniWrite(aSetting[1].Value, sIniPath, "Settings", aSetting[2])
+    for aSetting in faTextSettings()
+        IniWrite(aSetting[1].Value, sIniPath, "Settings", aSetting[2])
+    fSavePasswords()
+}
+
+; Reads [Passwords] (keys 01, 02...; duplicates removed); writes the built-in list when empty.
+faLoadPasswords() {
+    aRead := faReadIniPasswords()
+    if !aRead.Length
+        aRead := aDefaultPasswords.Clone()
+    ; passwords that the presumed list already tries are not kept in the box
+    oPresumed := Map()
+    for sPassword in faPresumedPasswords()
+        oPresumed[sPassword] := true
+    aPasswords := []
+    for sPassword in aRead
+        if !oPresumed.Has(sPassword)
+            aPasswords.Push(sPassword)
+    if (aPasswords.Length != aRead.Length || !faReadIniPasswords().Length)
+        fWritePasswords(aPasswords)
+    oApp.aPasswords := aPasswords
+    return aPasswords
+}
+
+; Built-in presumed passwords, tried after the name password and the list (Rafael, 2026-11-28):
+; 1, 12 ... 1234567890; odd 13 ... 13579; even 2 ... 24680; 1357924680, 2468013579; a ... abcdef;
+; 123abc, abc123, abcd1234, 1234abcd; every one with letters also in UPPER case and Capitalized;
+; years from the current one down to 2000. No duplicates (case-sensitive).
+faPresumedPasswords() {
+    static aList := ""
+    if IsObject(aList)
+        return aList
+    aList := [], oSeen := Map()
+    oSeen.CaseSense := true
+    fAdd(sPassword) {
+        if !oSeen.Has(sPassword)
+            oSeen[sPassword] := true, aList.Push(sPassword)
+    }
+    fAddCased(sPassword) {   ; lower, UPPER, Capitalized (first letter only)
+        fAdd(sPassword), fAdd(StrUpper(sPassword))
+        Loop Parse sPassword {
+            if IsAlpha(A_LoopField) {
+                fAdd(SubStr(sPassword, 1, A_Index - 1) StrUpper(A_LoopField) SubStr(sPassword, A_Index + 1))
+                break
+            }
+        }
+    }
+    sDigits := "1234567890"
+    Loop 10
+        fAdd(SubStr(sDigits, 1, A_Index))
+    for sSequence in ["13579", "24680"]
+        Loop 5
+            fAdd(SubStr(sSequence, 1, A_Index))
+    fAdd("1357924680"), fAdd("2468013579")
+    sLetters := "abcdef"
+    Loop 6
+        fAddCased(SubStr(sLetters, 1, A_Index))
+    for sMixed in ["123abc", "abc123", "abcd1234", "1234abcd"]
+        fAddCased(sMixed)
+    iYear := Integer(A_YYYY)
+    while (iYear >= 2000)
+        fAdd(String(iYear)), iYear--
+    return aList
+}
+
+faReadIniPasswords() {
+    aPasswords := [], oSeen := Map()
+    sSection := ""
+    try sSection := IniRead(sIniPath, "Passwords")
+    Loop Parse sSection, "`n", "`r" {
+        iEqual := InStr(A_LoopField, "=")
+        if (iEqual > 1) {
+            sPassword := SubStr(A_LoopField, iEqual + 1)
+            if (sPassword != "" && !oSeen.Has(sPassword))
+                oSeen[sPassword] := true, aPasswords.Push(sPassword)
+        }
+    }
+    return aPasswords
+}
+
+; Writes the password list to [Passwords] (keys 01, 02...).
+fWritePasswords(paPasswords) {
+    try IniDelete(sIniPath, "Passwords")
+    if !paPasswords.Length
+        return
+    iWidth := Max(2, StrLen(paPasswords.Length))
+    sSection := ""
+    for iIndex, sPassword in paPasswords
+        sSection .= Format("{:0" iWidth "}", iIndex) "=" sPassword "`n"
+    try IniWrite(RTrim(sSection, "`n"), sIniPath, "Passwords")
+}
+
+; Reads the password box (one per line, trimmed, no duplicates) into oApp.aPasswords and saves it when changed.
+fSavePasswords() {
+    aPasswords := faPasswordBox()
+    lSame := aPasswords.Length = oApp.aPasswords.Length
+    if lSame
+        for iIndex, sPassword in aPasswords
+            if !(sPassword == oApp.aPasswords[iIndex]) {
+                lSame := false
+                break
+            }
+    oApp.aPasswords := aPasswords
+    if !lSame
+        fWritePasswords(aPasswords)
+}
+
+faPasswordBox() {
+    aPasswords := [], oSeen := Map()
+    oSeen.CaseSense := true
+    Loop Parse oUi.edPasswords.Value, "`n", "`r" {
+        for sPassword in faSplitPasswordLine(A_LoopField) {
+            sPassword := Trim(sPassword)
+            if (sPassword != "" && !oSeen.Has(sPassword))
+                oSeen[sPassword] := true, aPasswords.Push(sPassword)
+        }
+    }
+    return aPasswords
+}
+
+; Splits one line of the password box at "|"; "\|" stands for a literal "|" (no other escapes).
+faSplitPasswordLine(psLine) {
+    aParts := [], sCurrent := "", iPos := 1, iLength := StrLen(psLine)
+    while (iPos <= iLength) {
+        sChar := SubStr(psLine, iPos, 1)
+        if (sChar = "\" && SubStr(psLine, iPos + 1, 1) = "|")
+            sCurrent .= "|", iPos += 2
+        else if (sChar = "|")
+            aParts.Push(sCurrent), sCurrent := "", iPos++
+        else
+            sCurrent .= sChar, iPos++
+    }
+    aParts.Push(sCurrent)
+    return aParts
+}
+
+; Adds a password found in a file name to the list (box and INI) when it is not there yet.
+;   psPassword - password. Returns true when it was added.
+flAddPassword(psPassword) {
+    for sPassword in oApp.aPasswords
+        if (sPassword == psPassword)
+            return false
+    oApp.aPasswords.Push(psPassword)
+    sText := oUi.edPasswords.Value
+    oUi.edPasswords.Value := sText (sText = "" || SubStr(sText, -1) = "`n" ? "" : "`r`n") StrReplace(psPassword, "|", "\|")
+    fWritePasswords(oApp.aPasswords)
+    return true
+}
+
+; ----------------------------------------------------------------------------- scan
+; "Scan" button: walks the folder, groups volume sets, inspects every archive and fills the grid.
+fDoScan(*) {
+    sError := ""
+    sRoot := fsNormalizeRoot(oUi.edFolder.Value, &sError)
+    if (sRoot = "") {
+        fSetStatus(sError)
+        return
+    }
+    fSavePasswords()
+    fSaveSettings()
+    oApp.sRoot := sRoot
+    fDebug("SCAN " sRoot " | subfolders " oUi.chkRecurse.Value " | integrity " oUi.chkIntegrity.Value
+        . " | internal check " oUi.chkVerifyInternal.Value " | external check " oUi.chkVerifyExternal.Value " | " oApp.aPasswords.Length " passwords")
+    fDebugVersions()
+    oApp.oRules := foParseFilterRules(oUi.edRules.Value)
+    oApp.aRows := []
+    oApp.oSumCache := Map()
+    oUi.lv.Delete()
+    fRemoveGroups()
+    fSetBusy(true)
+    aErrors := []
+    try {
+        oFound := foFindArchives(sRoot, oUi.chkRecurse.Value, aErrors)
+        if oApp.lCancel {
+            fSetStatus(fsLoc("sbCanceled"))
+            return
+        }
+        oOptions := foScanOptions()
+        iTotal := oFound.aArchives.Length
+        for iIndex, oArchive in oFound.aArchives {
+            if oApp.lCancel
+                break
+            fShowProgress(fsLoc("sbInspecting", iIndex, iTotal, fsRelativeToRoot(oArchive.sPath)))
+            oRow := foNewRow(oArchive, oFound.oChecksumFiles)
+            oApp.aRows.Push(oRow)
+            oRow.iIndex := oApp.aRows.Length
+            fInspectRow(oRow, oOptions)
+            fAddGridRow(oRow)
+            if (A_Index = 1 || Mod(A_Index, 25) = 0)
+                fApplyColumnLayout()
+        }
+        iDuplicates := oApp.lCancel ? 0 : fiDetectDuplicates()
+        fApplyColumnLayout()
+        fApplyGrouping()
+        iLinked := 0
+        for oRow in oApp.aRows
+            iLinked += oRow.iLinks > 1
+        fSetStatus(fsLoc(oApp.lCancel ? "sbScanStopped" : "sbScanDone", oApp.aRows.Length, fiCountRows("lPending"), fiCountRows("lCandidate"))
+            . (iLinked ? fsLoc("sbScanLinks", iLinked) : "") (iDuplicates ? fsLoc("sbScanDup", iDuplicates) : ""))
+    } finally {
+        fSetBusy(false)
+    }
+    fShowErrors(aErrors)
+}
+
+; "Retest pending": inspects again the archives whose password was not found (after the list changed).
+fDoRetest(*) {
+    fSavePasswords()
+    oOptions := foScanOptions()
+    fSetBusy(true)
+    try {
+        for oRow in oApp.aRows {
+            if oApp.lCancel
+                break
+            if !oRow.lPending
+                continue
+            fShowProgress(fsLoc("sbRetesting", fsRelativeToRoot(oRow.sPath)))
+            fResetRow(oRow)
+            fInspectRow(oRow, oOptions)
+            fUpdateGridRow(oRow)
+        }
+        fApplyColumnLayout()
+        fSetStatus(fsLoc("sbRetestDone", fiCountRows("lPending")))
+    } finally {
+        fSetBusy(false)
+    }
+}
+
+; Scan options read from the window.
+foScanOptions() => {lInclFolders: oUi.chkInclFolders.Value, lIntegrity: oUi.chkIntegrity.Value
+    , lVerifyInternal: oUi.chkVerifyInternal.Value, lVerifyExternal: oUi.chkVerifyExternal.Value}
+
+fiCountRows(psFlag) {
+    iCount := 0
+    for oRow in oApp.aRows
+        iCount += oRow.%psFlag% ? 1 : 0
+    return iCount
+}
+
+; Walks the folder tree (long paths; links/junctions not followed; filter rules applied) and returns
+; {aArchives: [{sPath, aParts, iSize, tModified, iAttr}], oChecksumFiles: Map(folder -> [paths])}.
+;   psRoot - root folder; plRecurse - walk subfolders; paErrors - output: read errors.
+foFindArchives(psRoot, plRecurse, paErrors) {
+    oResult := {aArchives: [], oChecksumFiles: Map()}
+    oResult.oChecksumFiles.CaseSense := false
+    aFolders := [psRoot]
+    oData := Buffer(592, 0)   ; WIN32_FIND_DATAW
+    while aFolders.Length {
+        if oApp.lCancel
+            return oResult
+        sFolder := aFolders.Pop()
+        fShowProgress(fsLoc("sbListing", fsRelativeToRoot(sFolder)))
+        hFind := DllCall("FindFirstFileExW", "Str", fsLongPath(sFolder) "\*", "Int", 1, "Ptr", oData, "Int", 0, "Ptr", 0, "UInt", 2, "Ptr")
+        if (hFind = -1) {
+            if (A_LastError != 2 && A_LastError != 18)
+                paErrors.Push(fsRelativeToRoot(sFolder) " — " OSError(A_LastError).Message)
+            continue
+        }
+        aFiles := []
+        loop {
+            sName := StrGet(oData.Ptr + 44, 260, "UTF-16")
+            iAttributes := NumGet(oData, 0, "UInt")
+            if (sName != "." && sName != "..") {
+                sPath := sFolder "\" sName
+                sRelPath := fsRelativeToRoot(sPath)
+                if (iAttributes & 0x10) {
+                    if (plRecurse && !(iAttributes & 0x400) && !flFolderExcluded(sRelPath, sName, oApp.oRules))
+                        aFolders.Push(sPath)
+                } else if !(iAttributes & 0x400) {
+                    iSize := (NumGet(oData, 28, "UInt") << 32) | NumGet(oData, 32, "UInt")
+                    aFiles.Push({sName: sName, sPath: sPath, sRelPath: sRelPath, iSize: iSize, iAttr: iAttributes
+                        , tModified: NumGet(oData, 20, "Int64")})
+                }
+            }
+            if !DllCall("FindNextFileW", "Ptr", hFind, "Ptr", oData)
+                break
+        }
+        DllCall("FindClose", "Ptr", hFind)
+        fGroupArchives(sFolder, aFiles, oResult)
+    }
+    return oResult
+}
+
+; Groups the files of one folder into archives (volume sets become one entry with all parts) and collects
+; its checksum files.
+;   psFolder - folder; paFiles - its files; poResult - foFindArchives result (filled).
+fGroupArchives(psFolder, paFiles, poResult) {
+    oByName := Map(), oByName.CaseSense := false
+    for oFile in paFiles
+        oByName[oFile.sName] := oFile
+    oSets := Map(), oSets.CaseSense := false   ; primary name -> [part numbers -> file]
+    aChecksumFiles := []
+    for oFile in paFiles {
+        sExtension := fsExtension(oFile.sName, 2)
+        if oExtensionAlgorithms.Has(sExtension) {
+            aChecksumFiles.Push(oFile.sPath)
+            continue
+        }
+        oVolume := foVolumeInfo(oFile.sName)
+        if !oVolume
+            continue
+        if !oSets.Has(oVolume.sPrimary)
+            oSets[oVolume.sPrimary] := []
+        oSets[oVolume.sPrimary].Push({iOrder: oVolume.iOrder, oFile: oFile})
+    }
+    if aChecksumFiles.Length
+        poResult.oChecksumFiles[psFolder] := aChecksumFiles
+    for sPrimary, aMembers in oSets {
+        if !oByName.Has(sPrimary)
+            continue   ; continuation parts without their first volume
+        oPrimary := oByName[sPrimary]
+        if !flRulesAllow(oPrimary.sRelPath)
+            continue
+        fSortByOrder(aMembers)
+        aParts := [], iTotal := 0
+        for oMember in aMembers
+            aParts.Push(oMember.oFile.sPath), iTotal += oMember.oFile.iSize
+        poResult.aArchives.Push({sPath: oPrimary.sPath, aParts: aParts, iSize: iTotal, tModified: oPrimary.tModified
+            , iAttr: oPrimary.iAttr, sKind: foVolumeInfo(sPrimary).sKind})
+    }
+}
+
+; Tells whether a file passes the filter rules (no exclusion matches; an inclusion matches when there are any).
+flRulesAllow(psRelPath) {
+    for oRule in oApp.oRules.aExclude
+        if flRuleMatches(oRule, psRelPath)
+            return false
+    if !oApp.oRules.aInclude.Length
+        return true
+    for oRule in oApp.oRules.aInclude
+        if flRuleMatches(oRule, psRelPath)
+            return true
+    return false
+}
+
+; Sorts volume members by their order number (insertion sort; sets are small).
+fSortByOrder(paMembers) {
+    Loop paMembers.Length - 1 {
+        iPos := A_Index + 1, oCurrent := paMembers[iPos]
+        while (iPos > 1 && paMembers[iPos - 1].iOrder > oCurrent.iOrder)
+            paMembers[iPos] := paMembers[iPos - 1], iPos--
+        paMembers[iPos] := oCurrent
+    }
+}
+
+; Recognizes archive names and volume parts. Returns {sPrimary (name of the volume opened first), iOrder,
+; sKind ("7z", "zip", "rar" or "7zsplit")}, or "" when the name is not an archive.
+;   psName - file name.
+foVolumeInfo(psName) {
+    sMarked := Chr(1) psName Chr(1)
+    try {
+        if RegExMatch(sMarked, "i)^\x01(.*\.7z)\.(\d{3,})\x01$", &oMatch)
+            return {sPrimary: oMatch[1] ".001", iOrder: Integer(oMatch[2]), sKind: "7zsplit"}
+        if RegExMatch(sMarked, "i)^\x01(.*)\.part(\d+)\.rar\x01$", &oMatch)
+            return {sPrimary: oMatch[1] ".part" Format("{:0" StrLen(oMatch[2]) "}", 1) ".rar", iOrder: Integer(oMatch[2]), sKind: "rar"}
+        if RegExMatch(sMarked, "i)^\x01(.*)\.r(\d{2,})\x01$", &oMatch)
+            return {sPrimary: oMatch[1] ".rar", iOrder: Integer(oMatch[2]) + 1, sKind: "rar"}
+        if RegExMatch(sMarked, "i)^\x01(.*)\.z(\d{2,})\x01$", &oMatch)
+            return {sPrimary: oMatch[1] ".zip", iOrder: Integer(oMatch[2]), sKind: "zip"}
+    }
+    sExtension := StrLower(fsExtension(psName, 2))
+    if (sExtension = "7z")
+        return {sPrimary: psName, iOrder: 0, sKind: "7z"}
+    if (sExtension = "zip" || sExtension = "zipx")   ; the .zip of a split set is opened first, listed last
+        return {sPrimary: psName, iOrder: 1000000, sKind: "zip"}
+    if (sExtension = "rar")
+        return {sPrimary: psName, iOrder: 0, sKind: "rar"}
+    return ""
+}
+
+; Returns the base name of an archive for the new 7z: without archive/volume extensions.
+;   psName - primary file name.
+fsArchiveBaseName(psName) {
+    sMarked := Chr(1) psName Chr(1)
+    for sPattern in ["i)^\x01(.*)\.7z\.\d{3,}\x01$", "i)^\x01(.*)\.part\d+\.rar\x01$", "i)^\x01(.*)\.(?:7z|zipx?|rar)\x01$"]
+        try if RegExMatch(sMarked, sPattern, &oMatch)
+            return oMatch[1]
+    return psName
+}
+
+; Creates the row object of an archive (inspection fields are reset by fResetRow).
+;   poArchive - foFindArchives entry; poChecksumFiles - folder -> checksum file paths.
+foNewRow(poArchive, poChecksumFiles) {
+    sFolder := fsParentPath(poArchive.sPath)
+    oRow := {sPath: poArchive.sPath, aParts: poArchive.aParts, iSize: poArchive.iSize, tModified: poArchive.tModified
+        , iAttr: poArchive.iAttr, sKind: poArchive.sKind, sFolder: sFolder, iIndex: 0
+        , aChecksumFiles: poChecksumFiles.Has(sFolder) ? poChecksumFiles[sFolder] : [], iLinks: 1, sFileId: ""
+        , sDuplicateOf: "", lDuplicateSameFile: false, lRemoved: false}
+    fResetRow(oRow)
+    fRefreshLinks(oRow)
+    return oRow
+}
+
+; Clears the inspection results of a row.
+fResetRow(poRow) {
+    for sKey, xValue in {sType: "", lMismatch: false, lListed: false, sError: "", lHeaderEnc: false, lDataEnc: false
+            , sPassword: "", sPwdSource: "", lPending: false, sNameSuffix: "", iUnpacked: -1, iFiles: 0, iFolders: 0
+            , sMethod: "", iDict: 0, lSolid: false, iBlocks: 0, sLevel: "", lUltra: false, lCandidate: false
+            , tNewestFiles: 0, tNewestAll: 0, sInternalAlg: "", sInternalPath: "", sInternalCheck: ""
+            , aSums: [], sSumCheck: "", sIntegrity: "", aNameNotes: [], iMaxPath: 0, lPathTooLong: false
+            , aItems: [], sNote: "", sJob: "", lOnlineOnly: false}.OwnProps()
+        poRow.%sKey% := IsObject(xValue) ? [] : xValue
+}
+
+; ----------------------------------------------------------------------------- passwords in file names
+; Returns the password candidates found in a file name, in the order to try them: [{sPassword, sStripped}]
+; where sStripped is the base name with that password part removed.
+;   psBase - file name without the archive extension(s).
+faNamePasswords(psBase) {
+    aCandidates := [], oSeen := Map()
+    sMarked := Chr(1) psBase Chr(1)
+    fAdd(sPassword, sStripped) {
+        sPassword := Trim(sPassword)
+        if (sPassword != "" && !oSeen.Has(sPassword))
+            oSeen[sPassword] := true, aCandidates.Push({sPassword: sPassword, sStripped: RTrim(sStripped, " _-.")})
+    }
+    try {
+        ; brackets: (pass: abc) [senha=abc] {pwd abc}
+        if RegExMatch(sMarked, "i)\s*[\(\[\{]\s*(?:pass(?:word)?|pwd|pw|senha)\s*(?:is\s*)?[:=_\-]?\s*([^\)\]\}]+?)\s*[\)\]\}]", &oMatch)
+            fAdd(oMatch[1], SubStr(psBase, 1, oMatch.Pos - 2) SubStr(psBase, oMatch.Pos + oMatch.Len - 1))
+        ; Rafael's pattern: <sep>keyword<same sep><password...>
+        if RegExMatch(sMarked, "i)(?<!sem)([_\-. ])(?:pass(?:word)?|pwd|pw|senha)\1(.+?)\x01$", &oMatch) {
+            sSeparator := oMatch[1], sRest := oMatch[2]
+            iStart := oMatch.Pos - 1   ; position in psBase of the separator before the keyword
+            sBefore := SubStr(psBase, 1, iStart - 1)
+            ; whole rest first, then shorter parts cut at the separator (the rest after the password stays in the name)
+            sTry := sRest
+            loop {
+                fAdd(sTry, sBefore SubStr(sRest, StrLen(sTry) + 1))
+                iCut := InStr(sTry, sSeparator, , -1)
+                if (iCut <= 1)
+                    break
+                sTry := SubStr(sTry, 1, iCut - 1)
+            }
+        }
+        ; colon / equals: pass:abc  senha=abc
+        if RegExMatch(sMarked, "i)(?<!sem )(?<![a-z])(?:pass(?:word)?|pwd|pw|senha)\s*[:=]\s*([^\s\x01]+)", &oMatch)
+            fAdd(oMatch[1], SubStr(psBase, 1, oMatch.Pos - 2) SubStr(psBase, oMatch.Pos + oMatch.Len - 1))
+    }
+    return aCandidates
+}
+
+; Candidate passwords of a row: name candidates first, then the list. Returns [{sPassword, sSource, sStripped}].
+;   poRow - row.
+faPasswordPool(poRow) {
+    aPool := [], oSeen := Map()
+    if (poRow.HasOwnProp("sRepackPassword") && poRow.sRepackPassword != "")   ; the password this script just applied
+        oSeen[poRow.sRepackPassword] := true, aPool.Push({sPassword: poRow.sRepackPassword, sSource: "new", sStripped: ""})
+    for oCandidate in faNamePasswords(fsArchiveBaseName(fsFileName(poRow.sPath)))
+        if !oSeen.Has(oCandidate.sPassword)
+            oSeen[oCandidate.sPassword] := true, aPool.Push({sPassword: oCandidate.sPassword, sSource: "name", sStripped: oCandidate.sStripped})
+    for sPassword in oApp.aPasswords
+        if !oSeen.Has(sPassword)
+            oSeen[sPassword] := true, aPool.Push({sPassword: sPassword, sSource: "list", sStripped: ""})
+    for sPassword in faPresumedPasswords()
+        if !oSeen.Has(sPassword)
+            oSeen[sPassword] := true, aPool.Push({sPassword: sPassword, sSource: "presumed", sStripped: ""})
+    return aPool
+}
+
+; Records the password that opened an archive (and adds a name password to the list).
+;   poRow - row; poCandidate - faPasswordPool entry.
+fSetFoundPassword(poRow, poCandidate) {
+    poRow.sPassword := poCandidate.sPassword, poRow.lPending := false
+    if (poCandidate.sSource = "name") {
+        poRow.sNameSuffix := poCandidate.sStripped   ; new base name without the password part
+        poRow.sPwdSource := flAddPassword(poCandidate.sPassword) ? "srcNameAdded" : "srcName"
+    } else
+        poRow.sPwdSource := poCandidate.sSource = "new" ? "srcNew" : poCandidate.sSource = "presumed" ? "srcPresumed" : "srcList"
+}
+
+; ----------------------------------------------------------------------------- inspection
+; Inspects one archive: listing, password, level, dates, names, checksums (fills the row).
+;   poRow - row; poOptions - foScanOptions().
+fInspectRow(poRow, poOptions) {
+    iStartTick := A_TickCount
+    fDebug("ARCHIVE " poRow.sPath " | kind " poRow.sKind " | parts " poRow.aParts.Length " | " poRow.iSize " bytes | engine " oApp.sEngine)
+    fInspectRowCore(poRow, poOptions)
+    fDebug("  done in " (A_TickCount - iStartTick) " ms | type " poRow.sType " | listed " poRow.lListed " | items " poRow.aItems.Length
+        " | headerEnc " poRow.lHeaderEnc " | dataEnc " poRow.lDataEnc " | pending " poRow.lPending " | error " fsNoteText(IsObject(poRow.sError) ? poRow.sError : poRow.sError != "" ? [poRow.sError] : ""))
+}
+
+fInspectRowCore(poRow, poOptions) {
+    if flIsOnlineOnly(poRow.iAttr) {
+        poRow.lOnlineOnly := true, poRow.sError := "errOnlineOnly"
+        return
+    }
+    try {
+        if (oApp.sEngine = "exe")
+            fInspectExe(poRow, poOptions)
+        else
+            fInspectDll(poRow, poOptions)
+    } catch as oError
+        poRow.sError := ["errInternal", oError.Message]
+    fFindSums(poRow)
+    if (poOptions.lVerifyExternal && poRow.aSums.Length)
+        fVerifySums(poRow)
+    poRow.lCandidate := poRow.lListed && !poRow.lPending && (poRow.sType != "7z" || !poRow.lUltra || poRow.lMismatch
+        || (!poRow.lSolid && poRow.iFiles > 1))
+}
+
+; Format handlers to try, the expected one first.
+faFormatOrder(poRow) {
+    switch poRow.sKind {
+        case "zip": return ["zip", "7z", "rar5", "rar"]
+        case "rar": return ["rar5", "rar", "7z", "zip"]
+        default: return ["7z", "zip", "rar5", "rar"]
+    }
+}
+
+; Inspection through 7z.dll.
+fInspectDll(poRow, poOptions) {
+    sError := ""
+    oStream := CInStream.foOpen(poRow.sKind = "7zsplit" ? poRow.aParts : [poRow.sPath], &sError)
+    if !oStream {
+        poRow.sError := ["errOpen", sError]
+        return
+    }
+    oArchive := ""
+    try {
+        sEncryptedFormat := ""
+        for sFormat in faFormatOrder(poRow) {
+            oAttempt := foOpenArchive(oStream, poRow, sFormat, "", false)
+            if (oAttempt.iResult = 0) {
+                oArchive := oAttempt
+                break
+            }
+            fCloseArchive(oAttempt)
+            if oAttempt.lAsked {   ; the handler recognized the archive and wants a password: names are encrypted
+                sEncryptedFormat := sFormat
+                break
+            }
+        }
+        if (!oArchive && sEncryptedFormat != "") {
+            poRow.lHeaderEnc := true, poRow.lDataEnc := true, poRow.sType := sEncryptedFormat
+            poRow.lMismatch := !flFormatMatchesKind(sEncryptedFormat, poRow.sKind)
+            for oCandidate in faPasswordPool(poRow) {
+                if oApp.lCancel
+                    break
+                oAttempt := foOpenArchive(oStream, poRow, sEncryptedFormat, oCandidate.sPassword, true)
+                if (oAttempt.iResult = 0) {
+                    oArchive := oAttempt
+                    fSetFoundPassword(poRow, oCandidate)
+                    break
+                }
+                fCloseArchive(oAttempt)
+            }
+            if !oArchive {
+                poRow.lPending := true
+                return
+            }
+        }
+        if !oArchive {
+            poRow.sError := "errNotArchive"
+            return
+        }
+        poRow.sType := oArchive.sFormat
+        poRow.lMismatch := !flFormatMatchesKind(oArchive.sFormat, poRow.sKind)
+        fReadListing(poRow, oArchive.pArchive)
+        poRow.lListed := true
+        fAnalyzeItems(poRow, poOptions)
+        if (poRow.lDataEnc && !poRow.lHeaderEnc) {
+            iTestIndex := fiPasswordTestItem(poRow)
+            if (iTestIndex >= 0) {
+                for oCandidate in faPasswordPool(poRow) {
+                    if oApp.lCancel
+                        break
+                    oTest := foExtractItems(oArchive.pArchive, [iTestIndex], oCandidate.sPassword, true, Map())
+                    if (oTest.oResults.Get(iTestIndex, -1) = 0) {
+                        fSetFoundPassword(poRow, oCandidate)
+                        break
+                    }
+                }
+                poRow.lPending := poRow.sPassword = ""
+            }
+        }
+        if poRow.lPending
+            return
+        lHasPassword := poRow.sPassword != ""
+        if (poOptions.lIntegrity && !oApp.lCancel) {
+            oTest := foExtractItems(oArchive.pArchive, "", poRow.sPassword, lHasPassword, Map())
+            iBad := 0
+            for iIndex, iResult in oTest.oResults
+                iBad += iResult != 0
+            poRow.sIntegrity := oTest.iResult = 0x80004004 ? "" : (oTest.iResult != 0 || iBad) ? ["intBad", Max(iBad, 1)] : "intOk"
+        }
+        if (poOptions.lVerifyInternal && poRow.sInternalPath != "" && !oApp.lCancel)
+            poRow.sInternalCheck := fxVerifyInternalDll(poRow, oArchive.pArchive)
+    } finally {
+        if oArchive
+            fCloseArchive(oArchive)
+        oStream.fClose()
+    }
+}
+
+; Tells whether a detected format is the one the extension promises (RAR4/RAR5 both are "rar").
+flFormatMatchesKind(psFormat, psKind) => (psKind = "7zsplit" ? "7z" : psKind) = (psFormat = "rar5" ? "rar" : psFormat)
+
+; Opens an archive with one format handler. Returns {pArchive, oOpenCallback, sFormat, iResult (HRESULT), lAsked}.
+;   poStream - CInStream; poRow - row (folder and first volume name); psFormat - C7z.oFormats key;
+;   psPassword/plHasPassword - password offered when asked.
+foOpenArchive(poStream, poRow, psFormat, psPassword, plHasPassword) {
+    oResult := {pArchive: 0, oOpenCallback: "", sFormat: psFormat, iResult: -1, lAsked: false}
+    oResult.pArchive := C7z.fpNewArchive(psFormat)
+    if !oResult.pArchive
+        return oResult
+    poStream.iPos := 0
+    oResult.oOpenCallback := COpenCallback.foNew(poRow.sFolder, fsFileName(poRow.sPath), psPassword, plHasPassword)
+    fDebug("  open as " psFormat (plHasPassword ? " with password (length " StrLen(psPassword) ")" : "") " ...")
+    iTick := A_TickCount, oApp.iDebugReads := 0
+    oResult.iResult := ComCall(3, oResult.pArchive, "Ptr", poStream.pCom, "Ptr", 0, "Ptr", oResult.oOpenCallback.pCom, "Int") & 0xFFFFFFFF
+    oResult.lAsked := oResult.oOpenCallback.lAsked
+    fDebug("  open as " psFormat " -> " Format("0x{:08X}", oResult.iResult) " | asked password " oResult.lAsked " | " (A_TickCount - iTick) " ms | " oApp.iDebugReads " reads")
+    return oResult
+}
+
+fCloseArchive(poArchive) {
+    if poArchive.pArchive {
+        try ComCall(4, poArchive.pArchive, "Int")
+        ObjRelease(poArchive.pArchive)
+        poArchive.pArchive := 0
+    }
+    if IsObject(poArchive.oOpenCallback)
+        poArchive.oOpenCallback.fClose()
+}
+
+; Reads the archive properties and the item list into the row (aItems).
+fReadListing(poRow, ppArchive) {
+    iCount := 0
+    ComCall(5, ppArchive, "UInt*", &iCount, "Int")
+    poRow.sMethod := C7z.fxArchiveProp(ppArchive, C7z.kpidMethod)
+    poRow.lSolid := C7z.fxArchiveProp(ppArchive, C7z.kpidSolid) = 1
+    xBlocks := C7z.fxArchiveProp(ppArchive, C7z.kpidNumBlocks)
+    poRow.iBlocks := xBlocks = "" ? 0 : xBlocks
+    oMethods := Map(), aMethodOrder := []
+    aItems := []
+    Loop iCount {
+        iIndex := A_Index - 1
+        xCrc := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidCRC)
+        xBlock := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidBlock)
+        xSize := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidSize)
+        xCreated := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidCTime)
+        xModified := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidMTime)
+        xAttributes := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidAttrib)
+        oItem := {iIndex: iIndex, sPath: C7z.fxItemProp(ppArchive, iIndex, C7z.kpidPath)
+            , lDir: C7z.fxItemProp(ppArchive, iIndex, C7z.kpidIsDir) = 1
+            , iSize: xSize = "" ? 0 : xSize, iCrc: xCrc = "" ? -1 : xCrc, iBlock: xBlock = "" ? -1 : xBlock
+            , tModified: xModified = "" ? 0 : xModified, tCreated: xCreated = "" ? 0 : xCreated
+            , iAttr: xAttributes = "" ? 0 : xAttributes & 0x7FFF
+            , lEnc: C7z.fxItemProp(ppArchive, iIndex, C7z.kpidEncrypted) = 1
+            , lAlt: C7z.fxItemProp(ppArchive, iIndex, C7z.kpidIsAltStream) = 1
+            , lSplitBefore: C7z.fxItemProp(ppArchive, iIndex, C7z.kpidSplitBefore) = 1}
+        if oItem.lEnc
+            poRow.lDataEnc := true
+        if (poRow.sMethod = "" && aMethodOrder.Length < 3 && !oItem.lDir) {
+            sItemMethod := C7z.fxItemProp(ppArchive, iIndex, C7z.kpidMethod)
+            if (sItemMethod != "" && !oMethods.Has(sItemMethod))
+                oMethods[sItemMethod] := true, aMethodOrder.Push(sItemMethod)
+        }
+        aItems.Push(oItem)
+    }
+    if (poRow.sMethod = "")
+        poRow.sMethod := fsJoinArray(aMethodOrder, " | ")
+    poRow.aItems := aItems
+}
+
+; Picks the cheapest encrypted file to test a password: in a solid archive the first file of the first
+; block (nothing before it to decode), otherwise the smallest file. Returns its index or -1.
+fiPasswordTestItem(poRow) {
+    oBest := ""
+    for oItem in poRow.aItems {
+        if (!oItem.lEnc || oItem.lDir || oItem.lAlt || oItem.lSplitBefore || oItem.iSize <= 0)
+            continue
+        if !oBest
+            oBest := oItem
+        else if poRow.lSolid ? (oItem.iBlock < oBest.iBlock || (oItem.iBlock = oBest.iBlock && oItem.iIndex < oBest.iIndex))
+                : oItem.iSize < oBest.iSize
+            oBest := oItem
+    }
+    return oBest ? oBest.iIndex : -1
+}
+
+; Extracts (tests) items. paIndices: array of indices or "" for all. poTargets: Map(index -> COutStream target)
+; for items whose data is wanted (then extract mode is used). Returns {iResult (HRESULT), oResults: Map(index -> result)}.
+foExtractItems(ppArchive, paIndices, psPassword, plHasPassword, poTargets) {
+    oCallback := CExtractCallback.foNew(psPassword, plHasPassword)
+    oCallback.oTargets := poTargets
+    fDebug("  extract " (IsObject(paIndices) ? paIndices.Length " item(s)" : "all items") (poTargets.Count ? " (data wanted)" : " (test)")
+        . (plHasPassword ? " with password (length " StrLen(psPassword) ")" : "") " ...")
+    iTick := A_TickCount, oApp.iDebugReads := 0
+    try {
+        if IsObject(paIndices) {
+            aSorted := paIndices.Clone()
+            fSortNumbers(aSorted)
+            oIndices := Buffer(4 * Max(1, aSorted.Length), 0)
+            for iPosition, iIndex in aSorted
+                NumPut("UInt", iIndex, oIndices, (iPosition - 1) * 4)
+            iResult := ComCall(7, ppArchive, "Ptr", oIndices, "UInt", aSorted.Length, "Int", poTargets.Count ? 0 : 1, "Ptr", oCallback.pCom, "Int") & 0xFFFFFFFF
+        } else
+            iResult := ComCall(7, ppArchive, "Ptr", 0, "UInt", 0xFFFFFFFF, "Int", poTargets.Count ? 0 : 1, "Ptr", oCallback.pCom, "Int") & 0xFFFFFFFF
+        fDebug("  extract -> " Format("0x{:08X}", iResult) " | " oCallback.oResults.Count " result(s) | " (A_TickCount - iTick) " ms | " oApp.iDebugReads " reads")
+        return {iResult: iResult, oResults: oCallback.oResults}
+    } finally {
+        oCallback.fClose()
+    }
+}
+
+fSortNumbers(paNumbers) {
+    if (paNumbers.Length < 2)
+        return
+    sText := ""
+    for iNumber in paNumbers
+        sText .= iNumber "`n"
+    sText := Sort(RTrim(sText, "`n"), "N")
+    paNumbers.Length := 0
+    Loop Parse sText, "`n"
+        paNumbers.Push(Integer(A_LoopField))
+}
+
+; Checks the root ___checksums file against the content, decoded in memory. Returns "intOk" or a note.
+fxVerifyInternalDll(poRow, ppArchive) {
+    sPassword := poRow.sPassword, lHasPassword := sPassword != ""
+    oCollect := {oData: Buffer(65536), iSize: 0}
+    oTest := foExtractItems(ppArchive, [poRow.iInternalIndex], sPassword, lHasPassword, Map(poRow.iInternalIndex, {oCollect: oCollect}))
+    if (oTest.iResult != 0 || oTest.oResults.Get(poRow.iInternalIndex, -1) != 0)
+        return ["intReadError"]
+    oParsed := foParseChecksumText(StrGet(oCollect.oData, oCollect.iSize, "UTF-8"), poRow.sInternalAlg = "CRC32")
+    oByPath := Map(), oByPath.CaseSense := false
+    for oItem in poRow.aItems
+        if (!oItem.lDir && !oItem.lAlt)
+            oByPath[oItem.sPath] := oItem.iIndex
+    oTargets := Map(), aIndices := [], iMissing := 0, aExpected := Map()
+    for oEntry in oParsed.aEntries {
+        sKey := StrReplace(oEntry.sName, "/", "\")
+        if !oByPath.Has(sKey) {
+            iMissing++
+            continue
+        }
+        iIndex := oByPath[sKey]
+        oHasher := foHasherStart(oAlgorithms[poRow.sInternalAlg])
+        if !oHasher
+            return ["intUnsupported", oAlgorithms[poRow.sInternalAlg].sDisplay]
+        oTargets[iIndex] := {aHashers: [oHasher], iBytes: 0}
+        aIndices.Push(iIndex), aExpected[iIndex] := StrLower(oEntry.sHash)
+    }
+    if !aIndices.Length
+        return ["intBadCount", 0, iMissing]
+    oTest := foExtractItems(ppArchive, aIndices, sPassword, lHasPassword, oTargets)
+    if (oTest.iResult = 0x80004004)
+        return ""
+    iBad := 0
+    for iIndex, oTarget in oTargets {
+        sDigest := fsHasherFinish(oTarget.aHashers[1])
+        fHasherFree(oTarget.aHashers[1])
+        iBad += (oTest.oResults.Get(iIndex, -1) != 0 || sDigest != aExpected[iIndex])
+    }
+    return (iBad || iMissing) ? ["intBadCount", iBad, iMissing] : "intOk"
+}
+
+; Totals, newest dates, internal checksum, name warnings and compression level of a listed archive.
+fAnalyzeItems(poRow, poOptions) {
+    iUnpacked := 0, iFiles := 0, iFolders := 0, tNewestFiles := 0, tNewestAll := 0, iLargest := 0
+    iBaseLength := StrLen(poRow.sFolder "\" fsArchiveBaseName(fsFileName(poRow.sPath))) + 1
+    oCounts := Map(), oSeen := Map(), iMaxPath := 0, iLong := 0
+    oSeen.CaseSense := true
+    for oItem in poRow.aItems {
+        if oItem.lAlt
+            continue
+        if !InStr(oItem.sPath, "\") && !oItem.lDir && flIsInternalSumName(oItem.sPath) {
+            poRow.sInternalPath := oItem.sPath, poRow.iInternalIndex := oItem.iIndex
+            poRow.sInternalAlg := oExtensionAlgorithms[SubStr(oItem.sPath, StrLen(sInternalSumBase) + 2)]
+            iFiles++, iUnpacked += oItem.iSize
+            continue
+        }
+        if oItem.lDir
+            iFolders++
+        else {
+            iFiles++, iUnpacked += oItem.iSize, iLargest := Max(iLargest, oItem.iSize)
+            tNewestFiles := Max(tNewestFiles, oItem.tModified)
+        }
+        tNewestAll := Max(tNewestAll, oItem.tModified)
+        for sComponent in StrSplit(oItem.sPath, "\")
+            if !oSeen.Has(sComponent) {
+                oSeen[sComponent] := true
+                for sIssue in faNameIssues(sComponent)
+                    oCounts[sIssue] := oCounts.Get(sIssue, 0) + 1
+            }
+        iPathLength := iBaseLength + StrLen(oItem.sPath)
+        if (iPathLength > 259)
+            iLong++, iMaxPath := Max(iMaxPath, iPathLength)
+    }
+    poRow.iUnpacked := iUnpacked, poRow.iFiles := iFiles, poRow.iFolders := iFolders
+    poRow.tNewestFiles := tNewestFiles, poRow.tNewestAll := tNewestAll
+    aNotes := []
+    for sIssue in ["nNfd", "nChars", "nReserved", "nTrailing", "nMapped", "nSurrogate"]
+        if oCounts.Has(sIssue)
+            aNotes.Push([sIssue, oCounts[sIssue]])
+    if iLong
+        aNotes.Push(["nLong", iLong, iMaxPath]), poRow.lPathTooLong := true
+    poRow.aNameNotes := aNotes, poRow.iMaxPath := iMaxPath
+    fEstimateLevel(poRow, iLargest)
+}
+
+; Tells whether a root item name is an internal checksum file (___checksums.<known extension>).
+flIsInternalSumName(psName) => StrLower(SubStr(psName, 1, StrLen(sInternalSumBase) + 1)) = sInternalSumBase "."
+    && oExtensionAlgorithms.Has(SubStr(psName, StrLen(sInternalSumBase) + 2))
+
+; Returns the issue keys of one name component: characters that change on Windows, NFD, reserved...
+faNameIssues(psName) {
+    aIssues := [], lAscii := true, lControl := false, lMapped := false, lSurrogate := false
+    iPendingHigh := 0
+    Loop Parse psName {
+        iCode := Ord(A_LoopField)
+        if (iPendingHigh && (iCode < 0xDC00 || iCode > 0xDFFF))
+            lSurrogate := true
+        iPendingHigh := 0
+        if (iCode < 0x20 || (iCode < 0x80 && InStr('<>:"|?*', A_LoopField)))
+            lControl := true
+        else if (iCode >= 0x80) {
+            lAscii := false
+            if (iCode >= 0xF001 && iCode <= 0xF07F)
+                lMapped := true
+            else if (iCode >= 0xD800 && iCode <= 0xDBFF)
+                iPendingHigh := iCode
+            else if (iCode >= 0xDC00 && iCode <= 0xDFFF)
+                lSurrogate := true   ; a low surrogate without a high one before it
+        }
+    }
+    if iPendingHigh
+        lSurrogate := true
+    if lControl
+        aIssues.Push("nChars")
+    if lMapped
+        aIssues.Push("nMapped")
+    if lSurrogate
+        aIssues.Push("nSurrogate")
+    sLast := SubStr(psName, -1)
+    if ((sLast = "." || sLast = " ") && psName != "." && psName != "..")
+        aIssues.Push("nTrailing")
+    if CNameRules.flIsReservedBase(CNameRules.fsReservedBase(psName))
+        aIssues.Push("nReserved")
+    if (!lAscii && !lSurrogate && !(CNameRules.fsNfc(psName) == psName))
+        aIssues.Push("nNfd")
+    return aIssues
+}
+
+; Estimates the compression level from the method text (7z LZMA/LZMA2 dictionary).
+;   poRow - row (sType, sMethod, lSolid, iUnpacked); piLargest - largest file size.
+fEstimateLevel(poRow, piLargest) {
+    poRow.lUltra := false, poRow.iDict := 0
+    if (poRow.sType != "7z") {
+        poRow.sLevel := ""
+        return
+    }
+    iDict := 0, sFirstMethod := ""
+    for sToken in StrSplit(poRow.sMethod, " ") {
+        aParts := StrSplit(sToken, ":")
+        if (sFirstMethod = "")
+            sFirstMethod := aParts[1]
+        if ((aParts[1] = "LZMA2" || aParts[1] = "LZMA") && aParts.Length >= 2)
+            iDict := Max(iDict, fiDictBytes(aParts[2]))
+    }
+    poRow.iDict := iDict
+    if !iDict {
+        poRow.sLevel := sFirstMethod
+        return
+    }
+    if (iDict >= iUltraDict) {
+        poRow.sLevel := "lvlUltra", poRow.lUltra := true
+        return
+    }
+    if (poRow.iUnpacked > 0 && (iDict >= poRow.iUnpacked || (!poRow.lSolid && iDict >= piLargest))) {
+        poRow.sLevel := "lvlUltraSmall", poRow.lUltra := true   ; 7-Zip shrank the dictionary to the data
+        return
+    }
+    iLevel := 1
+    for iCandidate, iLevelDict in aLevelDict
+        if (iDict >= iLevelDict)
+            iLevel := iCandidate
+    poRow.sLevel := "lvl" iLevel
+}
+
+; Dictionary size of a method parameter: "27" = 2^27 bytes, "1536m", "64k", "1g", plain bytes "b".
+fiDictBytes(psText) {
+    if IsInteger(psText)
+        return Integer(psText) <= 40 ? 2 ** Integer(psText) : Integer(psText)
+    sUnit := StrLower(SubStr(psText, -1)), sNumber := SubStr(psText, 1, -1)
+    if !IsInteger(sNumber)
+        return 0
+    return Integer(sNumber) * (sUnit = "k" ? 1024 : sUnit = "m" ? 1024 ** 2 : sUnit = "g" ? 1024 ** 3 : 1)
+}
+
+; "Include folders" changed: the newest date shown follows it (no new scan needed).
+fRefreshNewest() {
+    if oApp.aRows.Length
+        fRebuildGrid()
+}
+
+; Newest item date of a row under the current "Include folders" option (0 when unknown).
+ftNewest(poRow) => oUi.chkInclFolders.Value ? poRow.tNewestAll : poRow.tNewestFiles
+
+; ----------------------------------------------------------------------------- inspection through 7z.exe (fallback, Engine=exe)
+; Same results as fInspectDll, by running 7z.exe (slower: one process per password tried).
+fInspectExe(poRow, poOptions) {
+    oList := foRun7zList(poRow.sPath, "", false)
+    if (oList.iExit != 0) {
+        if !InStr(oList.sOutput, "ncrypted") && !InStr(oList.sOutput, "assword") {
+            poRow.sError := ["err7z", fsLastLines(oList.sOutput)]
+            return
+        }
+        poRow.lHeaderEnc := true, poRow.lDataEnc := true
+        for oCandidate in faPasswordPool(poRow) {
+            if oApp.lCancel
+                break
+            if InStr(oCandidate.sPassword, '"')   ; cannot be passed to 7z.exe
+                continue
+            oList := foRun7zList(poRow.sPath, oCandidate.sPassword, true)
+            if (oList.iExit = 0) {
+                fSetFoundPassword(poRow, oCandidate)
+                break
+            }
+        }
+        if (poRow.sPassword = "") {
+            poRow.lPending := true, poRow.sType := poRow.sKind = "7zsplit" ? "7z" : poRow.sKind
+            return
+        }
+    }
+    fParseSltListing(poRow, oList.sOutput)
+    poRow.lMismatch := !flFormatMatchesKind(poRow.sType, poRow.sKind)
+    poRow.lListed := true
+    fAnalyzeItems(poRow, poOptions)
+    if (poRow.lDataEnc && !poRow.lHeaderEnc) {
+        iTestIndex := fiPasswordTestItem(poRow)
+        if (iTestIndex >= 0) {
+            sItemPath := poRow.aItems[iTestIndex + 1].sPath
+            for oCandidate in faPasswordPool(poRow) {
+                if oApp.lCancel
+                    break
+                if InStr(oCandidate.sPassword, '"')
+                    continue
+                if (foRun7zWait(["t", "-spd", "-p" oCandidate.sPassword, "--", fs7zPath(poRow.sPath), sItemPath]).iExit = 0) {
+                    fSetFoundPassword(poRow, oCandidate)
+                    break
+                }
+            }
+            poRow.lPending := poRow.sPassword = ""
+        }
+    }
+    if poRow.lPending
+        return
+    if (poOptions.lIntegrity && !oApp.lCancel) {
+        aArguments := ["t"]
+        if (poRow.sPassword != "")
+            aArguments.Push("-p" poRow.sPassword)
+        aArguments.Push("--", fs7zPath(poRow.sPath))
+        poRow.sIntegrity := foRun7zWait(aArguments).iExit = 0 ? "intOk" : ["intBad", 1]
+    }
+    if (poOptions.lVerifyInternal && poRow.sInternalPath != "")
+        poRow.sInternalCheck := ["intNeedsDll"]
+}
+
+; Runs "7z l -slt" (with a password when given). Returns {iExit, sOutput}.
+foRun7zList(psPath, psPassword, plHasPassword) {
+    aArguments := ["l", "-slt"]
+    if plHasPassword
+        aArguments.Push("-p" psPassword)
+    aArguments.Push("--", fs7zPath(psPath))
+    return foRun7zWait(aArguments)
+}
+
+; Runs 7z.exe hidden and waits (UTF-8 output, stdin = NUL so it never waits for a password).
+;   paArguments - arguments (each quoted for the command line). Returns {iExit, sOutput}.
+foRun7zWait(paArguments) {
+    sCommand := fsQuote7z(C7z.sExePath) " -sccUTF-8 -scsUTF-8 -bd"
+    for sArgument in paArguments
+        sCommand .= " " fsQuote7z(sArgument)
+    sLogFile := A_Temp "\" sAppName "-" DllCall("GetCurrentProcessId") "-scan.log"
+    oProcess := foStartProcess(sCommand, "", sLogFile)
+    fDebug("  7z.exe " fsMaskPasswords(sCommand))
+    iTick := A_TickCount
+    if !oProcess.hProcess
+        return {iExit: -1, sOutput: oProcess.sError}
+    ; waits without freezing the window; Cancel stops 7z.exe
+    while (DllCall("WaitForSingleObject", "Ptr", oProcess.hProcess, "UInt", 50, "UInt") = 0x102) {
+        Sleep(10)
+        if oApp.lCancel {
+            fKillProcess(oProcess)
+            try FileDelete(sLogFile)
+            fDebug("  7z.exe stopped by Cancel")
+            return {iExit: -1, sOutput: ""}
+        }
+    }
+    iExit := fiProcessExit(oProcess)
+    fDebug("  7z.exe exit " iExit " | " (A_TickCount - iTick) " ms")
+    sOutput := ""
+    try sOutput := FileRead(sLogFile, "UTF-8")
+    try FileDelete(sLogFile)
+    return {iExit: iExit, sOutput: sOutput}
+}
+
+; Parses the "-slt" listing into the row (type, method, solid, blocks, items).
+fParseSltListing(poRow, psOutput) {
+    sText := StrReplace(psOutput, "`r", "")
+    iItemsStart := InStr(sText, "`n----------`n")
+    sHeader := iItemsStart ? SubStr(sText, 1, iItemsStart) : sText
+    sBody := iItemsStart ? SubStr(sText, iItemsStart + 12) : ""
+    oHeader := foSltFields(sHeader)
+    sType := StrLower(oHeader.Get("Type", ""))
+    poRow.sType := sType = "rar5" ? "rar5" : sType = "rar" ? "rar" : sType = "zip" ? "zip" : sType = "7z" ? "7z" : sType
+    poRow.sMethod := oHeader.Get("Method", "")
+    poRow.lSolid := oHeader.Get("Solid", "") = "+"
+    poRow.iBlocks := IsInteger(oHeader.Get("Blocks", "")) ? Integer(oHeader["Blocks"]) : 0
+    aItems := [], oMethods := Map(), aMethodOrder := []
+    for sBlock in StrSplit(sBody, "`n`n") {
+        if !InStr(sBlock, "Path = ")
+            continue
+        oFields := foSltFields(sBlock)
+        sAttributes := oFields.Get("Attributes", "")
+        lDir := oFields.Get("Folder", "") = "+" || SubStr(sAttributes, 1, 1) = "D"
+        sCrc := oFields.Get("CRC", "")
+        sBlockNumber := oFields.Get("Block", "")
+        oItem := {iIndex: aItems.Length, sPath: oFields.Get("Path", ""), lDir: lDir
+            , iSize: IsInteger(oFields.Get("Size", "")) ? Integer(oFields["Size"]) : 0
+            , iCrc: sCrc != "" ? Integer("0x" sCrc) : -1, iBlock: IsInteger(sBlockNumber) ? Integer(sBlockNumber) : -1
+            , tModified: ftLocalTextToFiletime(oFields.Get("Modified", "")), tCreated: ftLocalTextToFiletime(oFields.Get("Created", ""))
+            , iAttr: fiAttributeLetters(sAttributes), lEnc: oFields.Get("Encrypted", "") = "+"
+            , lAlt: InStr(oFields.Get("Path", ""), ":") > 0, lSplitBefore: oFields.Get("Split Before", "") = "+"}
+        if oItem.lEnc
+            poRow.lDataEnc := true
+        sItemMethod := oFields.Get("Method", "")
+        if (poRow.sMethod = "" && sItemMethod != "" && !lDir && !oMethods.Has(sItemMethod) && aMethodOrder.Length < 3)
+            oMethods[sItemMethod] := true, aMethodOrder.Push(sItemMethod)
+        aItems.Push(oItem)
+    }
+    if (poRow.sMethod = "")
+        poRow.sMethod := fsJoinArray(aMethodOrder, " | ")
+    poRow.aItems := aItems
+}
+
+; "Key = Value" lines of one -slt block -> Map (first occurrence wins).
+foSltFields(psBlock) {
+    oFields := Map()
+    Loop Parse psBlock, "`n" {
+        iEqual := InStr(A_LoopField, " = ")
+        if (iEqual > 1) {
+            sKey := SubStr(A_LoopField, 1, iEqual - 1)
+            if !oFields.Has(sKey)
+                oFields[sKey] := SubStr(A_LoopField, iEqual + 3)
+        }
+    }
+    return oFields
+}
+
+; Attribute letters of a 7z listing ("RHSDA...") -> attribute bits.
+fiAttributeLetters(psText) {
+    iAttributes := 0
+    for sLetter, iBit in Map("R", 1, "H", 2, "S", 4, "D", 0x10, "A", 0x20)
+        if InStr(SubStr(psText, 1, 6), sLetter, true)
+            iAttributes |= iBit
+    return iAttributes
+}
+
+; Local time text "yyyy-mm-dd hh:mm:ss[.fffffff]" -> FILETIME (UTC), 0 when empty or invalid.
+ftLocalTextToFiletime(psText) {
+    sMarked := Chr(1) psText Chr(1)
+    if !RegExMatch(sMarked, "^\x01(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)(?:\.(\d{1,7}))?", &oMatch)
+        return 0
+    oLocal := Buffer(16, 0), oUtc := Buffer(16, 0), oFileTime := Buffer(8, 0)
+    for iOffset, iValue in Map(0, oMatch[1], 2, oMatch[2], 6, oMatch[3], 8, oMatch[4], 10, oMatch[5], 12, oMatch[6])
+        NumPut("UShort", Integer(iValue), oLocal, iOffset)
+    if !DllCall("TzSpecificLocalTimeToSystemTime", "Ptr", 0, "Ptr", oLocal, "Ptr", oUtc)
+        return 0
+    if !DllCall("SystemTimeToFileTime", "Ptr", oUtc, "Ptr", oFileTime)
+        return 0
+    sFraction := oMatch[7]
+    return NumGet(oFileTime, 0, "Int64") + (sFraction != "" ? Integer(SubStr(sFraction "0000000", 1, 7)) : 0)
+}
+
+; Last lines of a 7z output (for error messages).
+fsLastLines(psOutput, piLines := 3) {
+    aLines := []
+    Loop Parse StrReplace(psOutput, "`r", ""), "`n" {
+        sLine := Trim(A_LoopField)
+        if (sLine != "")
+            aLines.Push(sLine)
+    }
+    sText := ""
+    Loop Min(piLines, aLines.Length)
+        sText := aLines[aLines.Length - A_Index + 1] (sText = "" ? "" : " | ") sText
+    return sText
+}
+
+; ----------------------------------------------------------------------------- grid
+; Visible texts of a row (one per visible column) followed by the hidden sort values.
+faRowFields(poRow) {
+    sStatus := poRow.sJob != "" ? fsNoteText(poRow.sJob) : poRow.sError != "" ? fsNoteText(IsObject(poRow.sError) ? poRow.sError : [poRow.sError])
+        : poRow.lPending ? fsLoc("stPending") : poRow.lCandidate ? fsLoc("stCandidate") : poRow.lListed ? fsLoc("stOk") : ""
+    sType := poRow.sType = "" ? "" : StrUpper(poRow.sType = "7zsplit" ? "7z" : poRow.sType)
+    if (poRow.aParts.Length > 1)
+        sType .= " ×" poRow.aParts.Length
+    if poRow.lMismatch
+        sType .= " " fsLoc("typeMismatch", StrUpper(fsExtension(poRow.sPath, 2)))
+    sUnpacked := poRow.iUnpacked >= 0 ? fsFormatBytes(poRow.iUnpacked) : poRow.lHeaderEnc ? fsLoc("encryptedShort") : ""
+    fRatio := poRow.iUnpacked > 0 ? poRow.iSize * 100 / poRow.iUnpacked : -1
+    sRatio := fRatio >= 0 ? fsFormatNumber(fRatio, 1) " %" : ""
+    sLevel := poRow.sLevel = "" ? "" : oStrings.Has(poRow.sLevel) ? fsLoc(poRow.sLevel) : poRow.sLevel
+    if (poRow.sType = "7z" && poRow.sLevel != "")
+        sLevel .= poRow.lSolid ? "" : " · " fsLoc("notSolid")
+    sProtection := poRow.lHeaderEnc ? fsLoc("protNames") : poRow.lDataEnc ? fsLoc("protData") : poRow.lListed ? fsLoc("protNone") : ""
+    sSource := poRow.sPwdSource != "" ? fsLoc(poRow.sPwdSource) : ""
+    tNewest := ftNewest(poRow)
+    sNewest := tNewest ? fsFileTimeToText(tNewest, false) : poRow.lHeaderEnc && !poRow.lListed ? fsLoc("encryptedShort") : ""
+    if (tNewest && poRow.tModified // 10000000 != tNewest // 10000000)
+        sNewest .= "  (" fsFormatDelta(tNewest - poRow.tModified, false) ")"
+    sInternal := poRow.sInternalAlg = "" ? (poRow.lListed ? "—" : "") : oAlgorithms[poRow.sInternalAlg].sDisplay
+    if (poRow.sInternalCheck != "")
+        sInternal .= " " (poRow.sInternalCheck = "intOk" ? "✓" : "✗ " fsNoteText(poRow.sInternalCheck))
+    sIntegrity := poRow.sIntegrity = "" ? "" : poRow.sIntegrity = "intOk" ? fsLoc("intOk") : fsNoteText(poRow.sIntegrity)
+    aNotes := []
+    for aNote in poRow.aNameNotes
+        aNotes.Push(fsNoteText(aNote))
+    return [sStatus, fsRelativeToRoot(poRow.sPath), sType, fsFormatBytes(poRow.iSize), sUnpacked, sRatio, poRow.sMethod, sLevel
+        , sProtection, poRow.sPassword, sSource, fsFileTimeToText(poRow.tModified, false), sNewest, sInternal, fsSumsText(poRow)
+        , sIntegrity, fsJoinArray(aNotes, " · ")
+        , poRow.iLinks > 1 ? poRow.iLinks : ""
+        , poRow.sDuplicateOf = "" ? "" : poRow.lDuplicateSameFile ? fsLoc("dupSameFile", poRow.sDuplicateOf) : poRow.sDuplicateOf
+        , poRow.iIndex, poRow.iSize, poRow.iUnpacked, fRatio]
+}
+
+fAddGridRow(poRow) => oUi.lv.Add("", faRowFields(poRow)*)
+
+; Rewrites the grid line of a row (wherever sorting put it).
+fUpdateGridRow(poRow) {
+    if (iGridRow := fiGridRowOf(poRow))
+        oUi.lv.Modify(iGridRow, "", faRowFields(poRow)*)
+}
+
+fiGridRowOf(poRow) {
+    Loop oUi.lv.GetCount()
+        if (Integer(oUi.lv.GetText(A_Index, iIndexColumn)) = poRow.iIndex)
+            return A_Index
+    return 0
+}
+
+foRowAt(piGridRow) => oApp.aRows[Integer(oUi.lv.GetText(piGridRow, iIndexColumn))]
+
+; Rebuilds every grid line keeping the check marks.
+fRebuildGrid() {
+    oChecked := Map()
+    for iIndex in faCheckedIndexes()
+        oChecked[iIndex] := true
+    oUi.lv.Opt("-Redraw")
+    oUi.lv.Delete()
+    for oRow in oApp.aRows
+        if !oRow.lRemoved
+            oUi.lv.Add(oChecked.Has(oRow.iIndex) ? "Check" : "", faRowFields(oRow)*)
+    fApplyColumnLayout()
+    fApplyGrouping()
+    oUi.lv.Opt("+Redraw")
+}
+
+; Row indexes (oApp.aRows) of the checked grid lines.
+faCheckedIndexes() {
+    aIndexes := [], iGridRow := 0
+    while (iGridRow := oUi.lv.GetNext(iGridRow, "Checked"))
+        aIndexes.Push(Integer(oUi.lv.GetText(iGridRow, iIndexColumn)))
+    return aIndexes
+}
+
+; Fits the visible columns to content and header (paths capped); hidden columns stay at 0.
+fApplyColumnLayout() {
+    Loop aColumnKeys.Length
+        fFitColumn(A_Index, "", A_Index = iColPath ? 520 : A_Index = 7 ? 220 : A_Index = iColNames ? 360 : A_Index = iColStatus ? 300 : 0)
+}
+
+fFitColumn(piColumn, psSample, piMaxWidth := 0) {
+    oUi.lv.ModifyCol(piColumn, "Auto")
+    iContentWidth := SendMessage(0x101D, piColumn - 1, 0, oUi.lv)
+    oUi.lv.ModifyCol(piColumn, "AutoHdr")
+    iHeaderWidth := SendMessage(0x101D, piColumn - 1, 0, oUi.lv)
+    iSampleWidth := psSample = "" ? 0 : SendMessage(0x1057, 0, StrPtr(psSample), oUi.lv) + 12
+    iWidth := Max(iContentWidth, iHeaderWidth, iSampleWidth)
+    if (piMaxWidth && iWidth > piMaxWidth)
+        iWidth := Max(piMaxWidth, iHeaderWidth)
+    SendMessage(0x101E, piColumn - 1, iWidth, oUi.lv)
+}
+
+; Striped rows (every other row slightly darker), selection keeps the system highlight.
+fOnGridCustomDraw(poListView, piParam) {
+    static iStripeColor := fiStripeColor()
+    iDrawStage := NumGet(piParam, 24, "UInt")
+    if (iDrawStage = 0x1)
+        return 0x20
+    if (iDrawStage = 0x10001) {
+        iRow := NumGet(piParam, 56, "UPtr")
+        lSelected := SendMessage(0x102C, iRow, 0x2, poListView)
+        ; display position: the item index, or its position inside its group in group view
+        lStriped := oApp.oStripes.Count ? oApp.oStripes.Get(iRow, false) : Mod(iRow, 2) = 1
+        if (lStriped && !lSelected)
+            NumPut("UInt", iStripeColor, piParam, 84)
+        return 0x2
+    }
+    return 0
+}
+
+fiStripeColor() {   ; window colour darkened, with a light blue tint (white -> RGB 225, 232, 242)
+    iWindowColor := DllCall("GetSysColor", "Int", 5, "UInt")
+    iRed := iWindowColor & 0xFF, iGreen := (iWindowColor >> 8) & 0xFF, iBlue := (iWindowColor >> 16) & 0xFF
+    return Round(iRed * 0.88) | (Round(iGreen * 0.91) << 8) | (Round(iBlue * 0.95) << 16)
+}
+
+; Group view lists each group's items in index order, so the stripes are computed per group: item index
+; (0-based) -> striped. Without groups the map stays empty and the index parity is used.
+fComputeStripes() {
+    oApp.oStripes := Map()
+    if !SendMessage(0x10AF, 0, 0, oUi.lv)   ; LVM_ISGROUPVIEWENABLED
+        return
+    oPositions := Map()
+    oItem := Buffer(88, 0)                           ; LVITEMW (x64)
+    Loop oUi.lv.GetCount() {
+        NumPut("UInt", 0x100, oItem, 0)              ; LVIF_GROUPID
+        NumPut("Int", A_Index - 1, oItem, 4)
+        NumPut("Int", 0, oItem, 8)
+        SendMessage(0x104B, 0, oItem.Ptr, oUi.lv)    ; LVM_GETITEMW
+        iGroup := NumGet(oItem, 52, "Int")
+        iPosition := oPositions.Get(iGroup, 0)
+        oPositions[iGroup] := iPosition + 1
+        oApp.oStripes[A_Index - 1] := Mod(iPosition, 2) = 1
+    }
+}
+
+; Column click: size, unpacked and ratio sort by their exact numbers (hidden Float columns).
+fOnGridColumnClick(poListView, piColumnNumber) {
+    static oDescendingByColumn := Map()
+    SetTimer(fRestripe, -30)   ; after the sort (the built-in one runs around this event)
+    oSortColumns := Map(iColSize, iSizeSortColumn, iColUnpacked, iUnpackedSortColumn, iColRatio, iRatioSortColumn)
+    if (oApp.lBusy || !oSortColumns.Has(piColumnNumber))
+        return
+    lDescending := !oDescendingByColumn.Get(piColumnNumber, true)
+    oDescendingByColumn[piColumnNumber] := lDescending
+    poListView.ModifyCol(oSortColumns[piColumnNumber], lDescending ? "SortDesc" : "Sort")
+}
+
+; Recomputes the stripes after a sort and repaints the grid.
+fRestripe() {
+    fComputeStripes()
+    DllCall("InvalidateRect", "Ptr", oUi.lv.Hwnd, "Ptr", 0, "Int", true)
+}
+
+; Check buttons: "candidates" (worth recompressing), "protected", "all", "none".
+fCheckRows(psMode) {
+    oApp.lBulkCheck := true
+    oUi.lv.Opt("-Redraw")
+    if (psMode = "all" || psMode = "none")
+        oUi.lv.Modify(0, psMode = "all" ? "Check" : "-Check")
+    else
+        Loop oUi.lv.GetCount() {
+            oRow := foRowAt(A_Index)
+            oUi.lv.Modify(A_Index, (psMode = "candidates" ? oRow.lCandidate : psMode = "duplicates" ? oRow.sDuplicateOf != "" : oRow.lDataEnc) ? "Check" : "-Check")
+        }
+    oUi.lv.Opt("+Redraw")
+    oApp.lBulkCheck := false
+    fUpdateButtonStates()
+}
+
+; "Toggle selected": flips the check box of every selected row.
+fToggleSelectedChecks(*) {
+    oApp.lBulkCheck := true
+    oUi.lv.Opt("-Redraw")
+    iGridRow := 0
+    while (iGridRow := oUi.lv.GetNext(iGridRow))
+        oUi.lv.Modify(iGridRow, (SendMessage(0x102C, iGridRow - 1, 0xF000, oUi.lv) >> 12) = 2 ? "-Check" : "Check")
+    oUi.lv.Opt("+Redraw")
+    oApp.lBulkCheck := false
+    fUpdateButtonStates()
+}
+
+fOnGridSelect(*) {
+    if (oApp.lBusy || oApp.lBulkCheck)
+        return
+    oUi.btnToggle.Enabled := oUi.lv.GetNext(0) > 0
+    oApp.iSpaceStage := 0   ; a new selection starts the Space cycle again
+    fUpdateLinksButton()
+}
+
+; Context menu: copy path / password, show in Explorer.
+fGridContextMenu(poListView, piRow, plIsRightClick, piPosX, piPosY) {
+    if (!piRow || oApp.lBusy)
+        return
+    oRow := foRowAt(piRow)
+    oContextMenu := Menu()
+    if (iSelected := oUi.lv.GetCount("Selected")) {
+        oContextMenu.Add(fsLoc("ctxToggle", iSelected), fToggleSelectedChecks)
+        oContextMenu.Add()
+    }
+    oContextMenu.Add(fsLoc("ctxCopyPath"), (*) => A_Clipboard := oRow.sPath)
+    if (oRow.sPassword != "")
+        oContextMenu.Add(fsLoc("ctxCopyPassword"), (*) => A_Clipboard := oRow.sPassword)
+    oContextMenu.Add(fsLoc("ctxShow"), (*) => fShowInExplorer(oRow.sPath))
+    if (oRow.iLinks > 1)
+        oContextMenu.Add(fsLoc("ctxLinks", oRow.iLinks), (*) => fShowHardLinks(oRow))
+    oContextMenu.Show(piPosX, piPosY)
+}
+
+; Opens Explorer with the item selected (or its closest existing parent).
+fShowInExplorer(psPath) {
+    oMainWin.Opt("+OwnDialogs")
+    while (psPath != "" && DllCall("GetFileAttributesW", "Str", fsApiPath(psPath), "UInt") = 0xFFFFFFFF) {
+        sParentPath := fsParentPath(psPath)
+        if (sParentPath = psPath)
+            return
+        psPath := sParentPath
+    }
+    if (StrLen(psPath) > 259) {
+        A_Clipboard := psPath
+        MsgBox(fsLoc("pathTooLongExplorer", StrLen(psPath)), fsLoc("appTitle"), "Icon!")
+        return
+    }
+    Run('explorer.exe /select,"' psPath '"')
+}
+
+; ----------------------------------------------------------------------------- grouping (as in v25)
+fRemoveGroups() {
+    oApp.oStripes := Map()
+    SendMessage(0x10A0, 0, 0, oUi.lv)   ; LVM_REMOVEALLGROUPS
+    SendMessage(0x109D, 0, 0, oUi.lv)   ; LVM_ENABLEGROUPVIEW off
+}
+
+; Groups the grid by the column chosen in "Group by" (native ListView groups).
+fApplyGrouping() {
+    iChoice := oUi.ddlGroup.Value
+    fRemoveGroups()
+    if (iChoice <= 1 || !oUi.lv.GetCount())
+        return
+    iColumn := faGroupableColumns()[iChoice - 1]
+    SendMessage(0x109D, 1, 0, oUi.lv)   ; LVM_ENABLEGROUPVIEW
+    oGroups := Map(), iNextGroup := 1
+    oUi.lv.Opt("-Redraw")
+    Loop oUi.lv.GetCount() {
+        sValue := Trim(oUi.lv.GetText(A_Index, iColumn))
+        if (sValue = "")
+            sValue := fsLoc("groupBlank")
+        if !oGroups.Has(sValue) {
+            oGroups[sValue] := iNextGroup
+            oGroup := Buffer(152, 0)                     ; LVGROUP (x64)
+            NumPut("UInt", 152, oGroup, 0)
+            NumPut("UInt", 0x15, oGroup, 4)              ; LVGF_HEADER | LVGF_STATE | LVGF_GROUPID
+            NumPut("Ptr", StrPtr(sValue), oGroup, 8)     ; pszHeader
+            NumPut("Int", iNextGroup, oGroup, 36)        ; iGroupId
+            NumPut("UInt", 0x8, oGroup, 40)              ; stateMask: LVGS_COLLAPSIBLE
+            NumPut("UInt", 0x8, oGroup, 44)              ; state
+            SendMessage(0x1091, -1, oGroup.Ptr, oUi.lv)  ; LVM_INSERTGROUP
+            iNextGroup++
+        }
+        oItem := Buffer(88, 0)                           ; LVITEMW (x64)
+        NumPut("UInt", 0x100, oItem, 0)                  ; LVIF_GROUPID
+        NumPut("Int", A_Index - 1, oItem, 4)
+        NumPut("Int", oGroups[sValue], oItem, 52)
+        SendMessage(0x104C, 0, oItem.Ptr, oUi.lv)        ; LVM_SETITEMW
+    }
+    fComputeStripes()
+    oUi.lv.Opt("+Redraw")
+}
+
+; ----------------------------------------------------------------------------- export
+; "Export list…": writes the visible grid as TSV (UTF-8 with BOM), with exact byte counts.
+fDoExport(*) {
+    oMainWin.Opt("+OwnDialogs")
+    sFile := FileSelect("S16", A_ScriptDir "\" sAppName "-list-" FormatTime(, "yyyyMMdd-HHmmss") ".tsv", fsLoc("exportTitle"), "TSV (*.tsv)")
+    if (sFile = "")
+        return
+    sText := ""
+    for sColumnKey in aColumnKeys
+        sText .= fsLoc(sColumnKey) "`t"
+    sText .= fsLoc("colSizeBytes") "`t" fsLoc("colUnpackedBytes") "`r`n"
+    Loop oUi.lv.GetCount() {
+        oRow := foRowAt(A_Index)
+        aFields := faRowFields(oRow)
+        sLine := ""
+        Loop aColumnKeys.Length
+            sLine .= StrReplace(StrReplace(aFields[A_Index], "`t", " "), "`n", " ") "`t"
+        sText .= sLine oRow.iSize "`t" oRow.iUnpacked "`r`n"
+    }
+    try {
+        oFile := FileOpen(sFile, "w", "UTF-8")
+        oFile.Write(sText)
+        oFile.Close()
+        fSetStatus(fsLoc("sbExported", oUi.lv.GetCount(), sFile))
+    } catch as oError
+        MsgBox(fsLoc("errWrite", sFile, oError.Message), fsLoc("appTitle"), "Iconx")
+}
+
+; Text of the external checksum column: algorithms found (lists marked) and the check result.
+fsSumsText(poRow) {
+    if !poRow.aSums.Length
+        return poRow.lListed ? "—" : ""
+    aTexts := [], oSeen := Map()
+    for oSum in poRow.aSums {
+        sText := oAlgorithms[oSum.sAlgorithm].sDisplay (oSum.lSingle ? "" : " " fsLoc("sumList"))
+        if (oSum.sCheck != "")
+            sText .= oSum.sCheck = "ok" ? " ✓" : oSum.sCheck = "bad" ? " ✗" : " ?"
+        if !oSeen.Has(sText)
+            oSeen[sText] := true, aTexts.Push(sText)
+    }
+    return fsJoinArray(aTexts, ", ")
+}
+
+; ----------------------------------------------------------------------------- external checksum files
+; Finds the checksum files of the archive's folder that name it: single sidecars (<archive>.<ext>, one
+; entry) and lists (several entries, one of them the archive). Fills poRow.aSums with
+; {sAlgorithm, lSingle, sPath, sHash, sCheck, oEntry}.
+;   poRow - row (sPath, aChecksumFiles).
+fFindSums(poRow) {
+    poRow.aSums := []
+    sName := fsFileName(poRow.sPath)
+    for sSumPath in poRow.aChecksumFiles {
+        sSumName := fsFileName(sSumPath)
+        sAlgorithm := oExtensionAlgorithms.Get(fsExtension(sSumName, 2), "")
+        if (sAlgorithm = "")
+            continue
+        lSingle := SubStr(sSumName, 1, StrLen(sName) + 1) = sName "." && !InStr(SubStr(sSumName, StrLen(sName) + 2), ".")
+        for oEntry in foCachedChecksumFile(sSumPath).aEntries {
+            if (oEntry.sStyle = "bare" ? lSingle : fsSumEntryName(oEntry.sName) = sName) {
+                poRow.aSums.Push({sAlgorithm: sAlgorithm, lSingle: lSingle
+                    , sPath: sSumPath, sHash: StrLower(oEntry.sHash), sCheck: "", oEntry: oEntry})
+                break
+            }
+        }
+    }
+}
+
+; Parsed checksum file, read once per scan (lists are shared by all the archives of a folder).
+foCachedChecksumFile(psPath) {
+    if !oApp.oSumCache.Has(psPath)
+        oApp.oSumCache[psPath] := foParseChecksumFile(psPath)
+    return oApp.oSumCache[psPath]
+}
+
+; Name of a checksum entry as a file name of the same folder: "/" -> "\", without "./" or a leading "*".
+fsSumEntryName(psName) {
+    sName := StrReplace(psName, "/", "\")
+    if (SubStr(sName, 1, 2) = ".\")
+        sName := SubStr(sName, 3)
+    return LTrim(sName, "*")
+}
+
+; Checks the archive (its first volume) against its checksum files: one read for all the algorithms.
+;   poRow - row with aSums.
+fVerifySums(poRow) {
+    aAlgorithmKeys := [], oPosition := Map()
+    for oSum in poRow.aSums {
+        if (StrLen(oSum.sHash) != oAlgorithms[oSum.sAlgorithm].iHexLength)
+            oSum.sCheck := "err"
+        else if !oPosition.Has(oSum.sAlgorithm)
+            aAlgorithmKeys.Push(oSum.sAlgorithm), oPosition[oSum.sAlgorithm] := aAlgorithmKeys.Length
+    }
+    if !aAlgorithmKeys.Length
+        return
+    sError := ""
+    aDigests := faHashFile(poRow.sPath, aAlgorithmKeys, fsLoc("sbHashing", fsRelativeToRoot(poRow.sPath)), &sError)
+    if (sError = "canceled")
+        return
+    for oSum in poRow.aSums
+        if (oSum.sCheck = "")
+            oSum.sCheck := !IsObject(aDigests) ? "err" : aDigests[oPosition[oSum.sAlgorithm]] = oSum.sHash ? "ok" : "bad"
+}
+
+; Line that replaces a list entry for a new file, in the entry's own style (BSD, SFV, GNU / xxhsum).
+;   poEntry - parsed entry; psName - new file name; psHash - new hash (lowercase hex).
+fsListLine(poEntry, psName, psHash) {
+    lUpper := poEntry.sHash == StrUpper(poEntry.sHash) && poEntry.sHash != StrLower(poEntry.sHash)
+    sHash := lUpper ? StrUpper(psHash) : psHash
+    switch poEntry.sStyle {
+        case "bsd": return poEntry.sTag " (" psName ") = " sHash
+        case "sfv": return psName " " sHash
+        default: return (poEntry.sTag = "XXH3" ? "XXH3_" : "") sHash (poEntry.sSeparator != "" ? poEntry.sSeparator : "  ") psName
+    }
+}
+
+; Replaces, in a checksum list, the line of an old file by the line of the new one (other lines kept as
+; they are; the list keeps its modified date). Returns "" or an error message.
+;   psListPath - list path; psOldName - name in the list; psNewName - new name; psHash - new hash.
+fsReplaceListLine(psListPath, psOldName, psNewName, psHash) {
+    oInfo := foQueryFile(psListPath)
+    sError := ""
+    sText := fsReadTextFile(fsLongPath(psListPath), &sError)
+    if (sError != "")
+        return sError
+    lSfvFirst := SubStr(psListPath, -4) = ".sfv"
+    sNewline := InStr(sText, "`r`n") || !InStr(sText, "`n") ? "`r`n" : "`n"
+    sNewText := "", lReplaced := false
+    Loop Parse sText, "`n", "`r" {
+        sLine := A_LoopField
+        sTrimmed := Trim(sLine)
+        if (sTrimmed != "" && !InStr(";#", SubStr(sTrimmed, 1, 1))) {
+            oEntry := foParseChecksumLine(LTrim(sLine), sTrimmed, lSfvFirst)
+            if (oEntry && oEntry.sStyle != "bare" && fsSumEntryName(oEntry.sName) = psOldName)
+                sLine := fsListLine(oEntry, psNewName, psHash), lReplaced := true
+        }
+        sNewText .= (A_Index > 1 ? sNewline : "") sLine
+    }
+    if !lReplaced
+        return ""
+    sTempPath := psListPath ".~" DllCall("GetCurrentProcessId")
+    if ((sError := fsWriteNewTextFile(fsLongPath(sTempPath), sNewText)) != "")
+        return sError
+    if !DllCall("MoveFileExW", "Str", fsLongPath(sTempPath), "Str", fsLongPath(psListPath), "UInt", 0x1) {   ; REPLACE_EXISTING
+        sError := OSError(A_LastError).Message
+        DllCall("DeleteFileW", "Str", fsLongPath(sTempPath))
+        return sError
+    }
+    if oInfo.lExists
+        fsSetModifiedTime(fsLongPath(psListPath), oInfo.tModifiedFiletime)
+    oApp.oSumCache.Delete(psListPath)
+    return ""
+}
+
+; ----------------------------------------------------------------------------- set date to newest item
+; "Set date to newest item": every part of the checked archives (and their single sidecars) gets the
+; newest item's date ("Include folders" decides whether folders count).
+; Hard links share one set of dates; option "Hard links:": "all" dates every name, "skip" leaves the
+; archive alone, "copy" first turns that name into an independent identical copy (as in TimestampSync).
+fDoSetDate(*) {
+    aErrors := [], iDone := 0, iSkipped := 0, iSkippedLinks := 0
+    sLinkMode := fsLinkMode()
+    for iIndex in faCheckedIndexes() {
+        oRow := oApp.aRows[iIndex]
+        tNewest := ftNewest(oRow)
+        if !tNewest {
+            iSkipped++
+            continue
+        }
+        fRefreshLinks(oRow)   ; live count: it may have changed since the scan
+        if (oRow.iLinks > 1 && sLinkMode = "skip") {
+            iSkippedLinks++
+            continue
+        }
+        sOldId := oRow.sFileId
+        lOk := true
+        for sPart in oRow.aParts {
+            sLongPart := fsLongPath(sPart)
+            if (sLinkMode = "copy" && foLinkInfo(sPart).iLinks > 1) {
+                sCopyResult := fsBreakHardlink(sLongPart)
+                if (sCopyResult != "" && sCopyResult != "noowner" && sCopyResult != "nosecurity") {
+                    aErrors.Push(fsRelativeToRoot(sPart) " — " sCopyResult), lOk := false
+                    continue
+                }
+            }
+            if ((sError := fsSetModifiedTime(sLongPart, tNewest)) != "")
+                aErrors.Push(fsRelativeToRoot(sPart) " — " sError), lOk := false
+        }
+        for oSum in oRow.aSums
+            if (oSum.lSingle && (sError := fsSetModifiedTime(fsLongPath(oSum.sPath), tNewest)) != "")
+                aErrors.Push(fsRelativeToRoot(oSum.sPath) " — " sError)
+        if lOk
+            oRow.tModified := tNewest, iDone++
+        fRefreshLinks(oRow)
+        fUpdateGridRow(oRow)
+        ; other rows that are names of the same file: same date ("all") or fewer links ("copy")
+        if (sOldId != "")
+            for oOther in oApp.aRows
+                if (oOther != oRow && oOther.sFileId = sOldId) {
+                    if (lOk && sLinkMode = "all")
+                        oOther.tModified := tNewest
+                    fRefreshLinks(oOther)
+                    fUpdateGridRow(oOther)
+                }
+    }
+    fSetStatus(fsLoc("sbDatesSet", iDone, aErrors.Length, iSkipped) (iSkippedLinks ? fsLoc("sbDatesLinks", iSkippedLinks) : ""))
+    fShowErrors(aErrors, "errsSetDate")
+}
+
+; ----------------------------------------------------------------------------- recompress: run and jobs
+; A run is a list of jobs, one per checked archive, driven by a 250 ms timer (fRunTick). Each job goes
+; queued -> extract (7z x) -> prepare (names, checksums, dates; in the script) -> compress (7z a) ->
+; test (7z t) -> finish (listing check, swap, sidecars, log) -> done / failed. Archives whose unpacked size
+; is up to the "In parallel up to" value run several at a time; the others run alone, afterwards.
+
+; "Recompress" button.
+fStartRepack(*) {
+    if (oApp.lBusy || IsObject(oApp.oRun))
+        return
+    sError := ""
+    oOptions := foRepackOptions(&sError)
+    if !IsObject(oOptions) {
+        fSetStatus(sError)
+        return
+    }
+    aJobs := [], oQueuedIds := Map()
+    for iIndex in faCheckedIndexes() {
+        oRow := oApp.aRows[iIndex]
+        if !(oRow.lListed && !oRow.lPending && !oRow.lOnlineOnly)
+            continue
+        fRefreshLinks(oRow)   ; live count
+        if (oRow.iLinks > 1 && oOptions.sLinkMode = "skip") {
+            oRow.sJob := ["stjSkippedLinks", oRow.iLinks]
+            fUpdateGridRow(oRow)
+            continue
+        }
+        ; "all links follow": names of one file are recompressed once (the others get re-linked)
+        if (oOptions.sLinkMode = "all" && oRow.sFileId != "") {
+            if oQueuedIds.Has(oRow.sFileId) {
+                oRow.sJob := ["stjSameFile", fsRelativeToRoot(oQueuedIds[oRow.sFileId])]
+                fUpdateGridRow(oRow)
+                continue
+            }
+            oQueuedIds[oRow.sFileId] := oRow.sPath
+        }
+        aJobs.Push(foNewJob(oRow, oOptions))
+    }
+    if !aJobs.Length
+        return
+    fSaveSettings()
+    fSortJobs(aJobs)
+    oApp.oRun := {aJobs: aJobs, oOptions: oOptions, iDone: 0, iFailed: 0, oReserved: Map(), iReservedMemory: 0
+        , iBytesBefore: 0, iBytesAfter: 0, aErrors: [], iCompressVariant: 0}
+    fDebugVersions()
+    for oJob in aJobs {
+        oJob.oRow.sJob := ["stjQueued"]
+        fUpdateGridRow(oJob.oRow)
+    }
+    fSetBusy(true)
+    oUi.btnCancel.Enabled := true
+    SetTimer(fRunTick, 250)
+    fRunTick()
+}
+
+; Recompress options read from the window. Returns the options object, or "" with the reason in psError.
+foRepackOptions(&psError) {
+    psError := ""
+    sNewPassword := oUi.rdoPwdNew.Value ? oUi.edNewPwd.Value : ""
+    if InStr(sNewPassword, '"') {
+        psError := fsLoc("errQuotePassword")
+        return ""
+    }
+    oParallel := foParseSize(oUi.edParallel.Value), oMinSize := foParseSize(oUi.edMinSize.Value), oMaxSize := foParseSize(oUi.edMaxSize.Value)
+    if !(oParallel.lOk && oMinSize.lOk && oMaxSize.lOk) {
+        psError := fsLoc("errSizeField")
+        return ""
+    }
+    iMinBytes := oMinSize.lEmpty ? 0 : oMinSize.iBytes, iMaxBytes := oMaxSize.lEmpty ? -1 : oMaxSize.iBytes
+    if (iMaxBytes >= 0 && iMinBytes > iMaxBytes) {
+        psError := fsLoc("errSizeRange")
+        return ""
+    }
+    iJobs := Integer(oUi.ddlJobs.Text)
+    iCores := EnvGet("NUMBER_OF_PROCESSORS")
+    iCores := IsInteger(iCores) && iCores > 0 ? Integer(iCores) : 4
+    return {sNewPassword: sNewPassword, lEncryptNames: oUi.rdoPwdNew.Value && oUi.chkEncryptNames.Value
+        , lDateNewest: oUi.ddlDateMode.Value = 1, sOriginalAction: ["recycle", "move", "delete"][oUi.ddlOriginal.Value]
+        , sLinkMode: fsLinkMode(), iTempMode: oUi.ddlTempMode.Value
+        , iParallelBytes: oParallel.lEmpty ? 0 : oParallel.iBytes, iJobs: iJobs, iThreads: Max(1, iCores // iJobs)
+        , lInternalSum: oUi.chkInternalSum.Value, lExternalSum: oUi.chkExternalSum.Value
+        , sAlgorithm: aAlgorithmOrder[oUi.ddlAlgorithm.Value], lSizePacked: oUi.ddlSizeBase.Value = 2
+        , iMinBytes: iMinBytes, iMaxBytes: iMaxBytes, lInclFolders: oUi.chkInclFolders.Value}
+}
+
+; Creates the job of one archive.
+foNewJob(poRow, poOptions) {
+    oApp.iNextJobId++
+    lParallel := poOptions.iJobs > 1 && poRow.iUnpacked >= 0 && poRow.iUnpacked <= poOptions.iParallelBytes
+    oJob := {iId: oApp.iNextJobId, oRow: poRow, sState: "queued", oProcess: "", sDir: "", sExtractDir: "", sLog: "", sProgress: ""
+        , sTempArchive: "", lKeepTemp: false, lParallel: lParallel, iMemory: 0, oReserve: Map(), iComposed: 0
+        , lNewInternal: false, tNewest: 0, sFinal: ""}
+    if lParallel {   ; LZMA2 needs about 11 x dictionary per block of 2 threads; 7-Zip shrinks the dictionary to the data
+        iDictionary := Min(iUltraDict, Max(1024 ** 2, poRow.iUnpacked))
+        oJob.iMemory := Max(1, poOptions.iThreads // 2) * iDictionary * 11 + 64 * 1024 ** 2
+    }
+    return oJob
+}
+
+; Parallel jobs first, then the ones that run alone; smallest first in each part (unknown sizes last).
+fSortJobs(paJobs) {
+    fKey(poJob) => (poJob.lParallel ? 0 : 1) * 2 ** 62 + (poJob.oRow.iUnpacked >= 0 ? poJob.oRow.iUnpacked : 2 ** 61)
+    Loop paJobs.Length - 1 {
+        iPos := A_Index + 1, oCurrent := paJobs[iPos]
+        while (iPos > 1 && fKey(paJobs[iPos - 1]) > fKey(oCurrent))
+            paJobs[iPos] := paJobs[iPos - 1], iPos--
+        paJobs[iPos] := oCurrent
+    }
+}
+
+; Timer of the run: collects finished processes, moves jobs on, starts queued jobs, ends the run.
+fRunTick() {
+    oRun := oApp.oRun
+    if !IsObject(oRun) {
+        SetTimer(fRunTick, 0)
+        return
+    }
+    if oApp.lInTick
+        return
+    oApp.lInTick := true
+    try {
+        if oApp.lCancel {
+            fCancelRun()
+            return
+        }
+        for oJob in oRun.aJobs {
+            if (IsObject(oJob.oProcess) && !flProcessRunning(oJob.oProcess))
+                fJobProcessDone(oJob)
+            if oApp.lCancel {
+                fCancelRun()
+                return
+            }
+        }
+        fStartQueuedJobs(oRun)
+        iActive := 0, iQueued := 0
+        for oJob in oRun.aJobs
+            iActive += flJobActive(oJob), iQueued += oJob.sState = "queued"
+        if (!iActive && !iQueued)
+            fFinishRun()
+        else
+            fShowProgress(fsLoc("sbRepackProgress", oRun.iDone + oRun.iFailed, oRun.aJobs.Length, iActive) fsRunPhases(oRun))
+    } finally {
+        oApp.lInTick := false
+    }
+}
+
+; Extraction and compression progress of the running jobs, summed per step: " · Extracting: f/F · s/S…".
+fsRunPhases(poRun) {
+    sText := ""
+    for sPhase in ["extract", "compress"] {
+        iJobs := 0, iFilesDone := 0, iFilesTotal := 0, iBytesDone := 0, iBytesTotal := 0
+        for oJob in poRun.aJobs {
+            if (oJob.sState != sPhase || !IsObject(oJob.oProcess))
+                continue
+            oProgress := foJobProgress(oJob)
+            iFiles := oJob.oRow.iFiles + (sPhase = "compress" && poRun.oOptions.lInternalSum)
+            iBytes := Max(oJob.oRow.iUnpacked, 0)
+            iJobs++
+            iFilesTotal += iFiles, iFilesDone += Min(oProgress.iFiles, iFiles)
+            iBytesTotal += iBytes, iBytesDone += oProgress.iPercent * iBytes // 100
+        }
+        if iJobs
+            sText .= " · " fsLoc(sPhase = "extract" ? "sbPhaseExtract" : "sbPhaseCompress"
+                , iFilesDone, iFilesTotal, fsFormatBytes(iBytesDone), fsFormatBytes(iBytesTotal))
+    }
+    return sText
+}
+
+; Progress of a job's running 7z.exe step, from the end of its progress file (-bsp2: "  45% 12 - name",
+; redrawn with backspaces): {iPercent, iFiles}.
+foJobProgress(poJob) {
+    oResult := {iPercent: 0, iFiles: 0}
+    if (poJob.sProgress = "")
+        return oResult
+    try {
+        oFile := FileOpen(fsLongPath(poJob.sProgress), "r", "UTF-8-RAW")
+        iLength := oFile.Length
+        if (iLength > 1024)
+            oFile.Pos := iLength - 1024
+        sText := oFile.Read()
+        oFile.Close()
+    } catch
+        return oResult
+    aLines := StrSplit(StrReplace(StrReplace(sText, "`b", "`n"), "`r", "`n"), "`n")
+    Loop aLines.Length {
+        sLine := Trim(aLines[aLines.Length - A_Index + 1])
+        iPos := InStr(sLine, "%")
+        if (iPos < 2 || !IsInteger(SubStr(sLine, 1, iPos - 1)))
+            continue
+        oResult.iPercent := Min(Integer(SubStr(sLine, 1, iPos - 1)), 100)
+        aParts := StrSplit(Trim(SubStr(sLine, iPos + 1)), " ")
+        if (aParts.Length && IsInteger(aParts[1]))
+            oResult.iFiles := Integer(aParts[1])
+        break
+    }
+    return oResult
+}
+
+flJobActive(poJob) => poJob.sState != "queued" && poJob.sState != "done" && poJob.sState != "failed"
+
+; Starts queued jobs in order while the job limit, memory and disk space allow it.
+fStartQueuedJobs(poRun) {
+    iRunning := 0, lAloneRunning := false
+    for oJob in poRun.aJobs
+        if flJobActive(oJob)
+            iRunning++, lAloneRunning := lAloneRunning || !oJob.lParallel
+    for oJob in poRun.aJobs {
+        if (oJob.sState != "queued")
+            continue
+        if (lAloneRunning || iRunning >= (oJob.lParallel ? poRun.oOptions.iJobs : 1) || (!oJob.lParallel && iRunning))
+            return
+        xReason := fsResourcesMissing(oJob, poRun)
+        if (xReason != "") {
+            if iRunning
+                return   ; waits for a running job to free memory or space
+            if (xReason != "memory") {
+                fJobFail(oJob, xReason)
+                continue
+            }
+        }
+        fJobStart(oJob)
+        if flJobActive(oJob)
+            iRunning++, lAloneRunning := !oJob.lParallel
+    }
+}
+
+; Folder whose free space a job's temporary files use (the host drive of a virtual disk).
+fsJobSpaceFolder(poJob) {
+    switch oApp.oRun.oOptions.iTempMode {
+        case 2: return poJob.oRow.sFolder
+        case 4: return flHasDrivePrefix(poJob.oRow.sFolder) ? SubStr(poJob.oRow.sFolder, 1, 2) "\" : A_Temp
+        default: return A_Temp
+    }
+}
+
+; Checks memory and disk space for a job (minus what running jobs reserved). Returns "" when it may start,
+; "memory", or an error note when the space is missing.
+fsResourcesMissing(poJob, poRun) {
+    oRow := poJob.oRow
+    iTemp := (oRow.iUnpacked >= 0 ? oRow.iUnpacked : oRow.iSize * 4) + 64 * 1024 ** 2
+    iDest := oRow.iSize + 64 * 1024 ** 2
+    sTempVolume := fsVolumeRoot(fsJobSpaceFolder(poJob)), sDestVolume := fsVolumeRoot(oRow.sFolder)
+    oNeed := Map()
+    oNeed[sTempVolume] := iTemp
+    oNeed[sDestVolume] := oNeed.Get(sDestVolume, 0) + iDest
+    for sVolume, iBytes in oNeed {
+        iFree := fiFreeBytes(sVolume)
+        if (iFree >= 0 && iFree - poRun.oReserved.Get(sVolume, 0) < iBytes)
+            return ["errNoSpace", fsFormatBytes(iBytes) " (" sVolume ")"]
+    }
+    if (poJob.iMemory && fiAvailableMemory() - poRun.iReservedMemory < poJob.iMemory)
+        return "memory"
+    poJob.oReserve := oNeed
+    return ""
+}
+
+; Reserves or releases a job's memory and space in the run.
+fJobReserve(poJob, piSign) {
+    oRun := oApp.oRun
+    for sVolume, iBytes in poJob.oReserve
+        oRun.oReserved[sVolume] := oRun.oReserved.Get(sVolume, 0) + piSign * iBytes
+    oRun.iReservedMemory += piSign * poJob.iMemory
+    if (piSign < 0)
+        poJob.oReserve := Map(), poJob.iMemory := 0
+}
+
+; Starts a job: temporary folder (virtual disk when chosen) and extraction.
+fJobStart(poJob) {
+    oRow := poJob.oRow
+    if InStr(oRow.sPassword, '"') {
+        fJobFail(poJob, ["errQuotePassword"])
+        return
+    }
+    sError := ""
+    iMode := oApp.oRun.oOptions.iTempMode
+    if (iMode >= 3) {
+        sBase := CVhd.fsMount(iMode = 3 ? A_Temp "\" sAppName "-vhd" : RTrim(fsJobSpaceFolder(poJob), "\") "\" sAppName "-vhd", &sError)
+        if (sBase = "") {
+            fJobFail(poJob, sError)
+            return
+        }
+        poJob.sDir := sBase "\j" poJob.iId
+    } else if (iMode = 2)
+        poJob.sDir := oRow.sFolder "\~" sAppName "-" DllCall("GetCurrentProcessId") "-" poJob.iId
+    else
+        poJob.sDir := A_Temp "\" sAppName "-" DllCall("GetCurrentProcessId") "\j" poJob.iId
+    poJob.sExtractDir := poJob.sDir "\x"
+    poJob.sLog := poJob.sDir "\7z.log"
+    if ((sError := fsCreateFolder(poJob.sExtractDir)) != "") {
+        fJobFail(poJob, ["errTempFolder", sError])
+        return
+    }
+    if (iMode = 2)
+        DllCall("SetFileAttributesW", "Str", fsLongPath(poJob.sDir), "UInt", 0x2)   ; hidden
+    fJobReserve(poJob, 1)
+    aArguments := ["x", "-y", "-o" fs7zPath(poJob.sExtractDir)]
+    if (oRow.sPassword != "")
+        aArguments.Push("-p" oRow.sPassword)
+    aArguments.Push("--", fs7zPath(oRow.sPath))
+    fJobRun(poJob, "extract", aArguments)
+}
+
+; Starts 7z.exe for a job step.
+fJobRun(poJob, psState, paArguments) {
+    ; Errors to stdout (the log, read when the step ends), progress to stderr (its own file, read each tick).
+    sCommand := fsQuote7z(C7z.sExePath) " -sccUTF-8 -bse1 -bsp2"
+    for sArgument in paArguments
+        sCommand .= " " fsQuote7z(sArgument)
+    fDebug("JOB " poJob.iId " " psState ": " fsMaskPasswords(sCommand))
+    poJob.sProgress := poJob.sDir "\7z-progress.log"
+    poJob.oProcess := foStartProcess(sCommand, "", poJob.sLog, 0x4000, poJob.sProgress)   ; BELOW_NORMAL_PRIORITY_CLASS
+    if !poJob.oProcess.hProcess {
+        sError := poJob.oProcess.sError
+        poJob.oProcess := ""
+        fJobFail(poJob, ["errStart7z", sError])
+        return
+    }
+    fJobState(poJob, psState)
+}
+
+fJobState(poJob, psState) {
+    fDebug("JOB " poJob.iId " -> " psState " | " poJob.oRow.sPath)
+    poJob.sState := psState
+    poJob.oRow.sJob := ["stj" psState]
+    fUpdateGridRow(poJob.oRow)
+}
+
+; A job's 7z.exe ended: checks its exit code and moves to the next step.
+fJobProcessDone(poJob) {
+    iExit := fiProcessExit(poJob.oProcess)
+    poJob.oProcess := ""
+    sOutput := ""
+    try sOutput := FileRead(fsLongPath(poJob.sLog), "UTF-8")
+    if (iExit != 0 && poJob.sState = "compress" && poJob.iVariant < 1 && InStr(sOutput, "Not implemented")) {
+        ; 7z.exe refused a switch for these files: retry with fewer switches (kept for the rest of the run).
+        poJob.iVariant++
+        if (oApp.oRun.iCompressVariant < poJob.iVariant)
+            oApp.oRun.iCompressVariant := poJob.iVariant
+        fDebug("job " poJob.iId " compress: 'Not implemented' -> retry with switch variant " poJob.iVariant)
+        fsDeleteTree(poJob.sTempArchive)
+        fJobRun(poJob, "compress", faCompressArguments(poJob))
+        return
+    }
+    if (iExit != 0) {
+        fJobFail(poJob, ["err7zStep", fsLoc("stj" poJob.sState), iExit, fsLastLines(sOutput)])
+        return
+    }
+    switch poJob.sState {
+        case "extract": fJobPrepare(poJob)
+        case "compress":
+            aArguments := ["t"]
+            if (oApp.oRun.oOptions.sNewPassword != "")
+                aArguments.Push("-p" oApp.oRun.oOptions.sNewPassword)
+            aArguments.Push("--", fs7zPath(poJob.sTempArchive))
+            fJobRun(poJob, "test", aArguments)
+        case "test": fJobFinish(poJob)
+    }
+}
+
+; Step run in the script after extraction: checks an existing ___checksums file, composes NFD names,
+; writes the new ___checksums file, restores dates and attributes, then starts 7z a.
+fJobPrepare(poJob) {
+    fJobState(poJob, "prepare")
+    oRow := poJob.oRow, oOptions := oApp.oRun.oOptions, sRoot := poJob.sExtractDir
+    poJob.tNewest := oOptions.lInclFolders ? oRow.tNewestAll : oRow.tNewestFiles
+    if (oRow.sInternalPath != "") {
+        xNote := fxCheckInternalOnDisk(poJob)
+        if oApp.lCancel
+            return
+        if (xNote != "") {
+            fJobFail(poJob, xNote)
+            return
+        }
+    }
+    poJob.iComposed := fiComposeTree(sRoot)
+    if oOptions.lInternalSum {
+        if (oRow.sInternalPath != "")
+            fsDeleteTree(sRoot "\" CNameRules.fsNfc(oRow.sInternalPath))
+        xNote := fxWriteInternalSum(poJob)
+        if oApp.lCancel
+            return
+        if (xNote != "") {
+            fJobFail(poJob, xNote)
+            return
+        }
+    }
+    fRestoreItems(oRow, sRoot)
+    sBase := oRow.sNameSuffix != "" ? oRow.sNameSuffix : fsArchiveBaseName(fsFileName(oRow.sPath))
+    poJob.sFinal := oRow.sFolder "\" sBase ".7z"
+    poJob.sTempArchive := oRow.sFolder "\" sBase ".~" DllCall("GetCurrentProcessId") "-" poJob.iId ".tmp"
+    fsDeleteTree(poJob.sTempArchive)
+    poJob.iVariant := oApp.oRun.iCompressVariant
+    fJobRun(poJob, "compress", faCompressArguments(poJob))
+}
+
+; 7z a arguments of a job. Variant 0: all switches; 1: without the time switches (used after 7z.exe
+; answers "Not implemented"). NTFS alternate streams are never stored.
+faCompressArguments(poJob) {
+    oOptions := oApp.oRun.oOptions
+    aArguments := ["a", "-t7z", "-mx=9", "-md=256m", "-ms=on"]
+    if (poJob.iVariant < 1)
+        aArguments.Push("-mtc=on", "-mta=off", "-mtm=on")
+    if poJob.lParallel
+        aArguments.Push("-mmt=" oOptions.iThreads)
+    if (oOptions.sNewPassword != "") {
+        aArguments.Push("-p" oOptions.sNewPassword)
+        if oOptions.lEncryptNames
+            aArguments.Push("-mhe=on")
+    }
+    aArguments.Push("--", fs7zPath(poJob.sTempArchive), fs7zPath(poJob.sExtractDir) "\*")
+    return aArguments
+}
+
+; Checks the extracted files against the archive's existing ___checksums file. Returns "" or a note.
+fxCheckInternalOnDisk(poJob) {
+    oRow := poJob.oRow
+    oParsed := foParseChecksumFile(poJob.sExtractDir "\" oRow.sInternalPath)
+    if (oParsed.sError != "")
+        return ["intReadError"]
+    iBad := 0, iMissing := 0
+    for oEntry in oParsed.aEntries {
+        sPath := poJob.sExtractDir "\" StrReplace(oEntry.sName, "/", "\")
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") = 0xFFFFFFFF) {
+            iMissing++
+            continue
+        }
+        sError := ""
+        aDigests := faHashFile(sPath, [oRow.sInternalAlg], fsLoc("sbHashing", fsFileName(sPath)), &sError)
+        if (sError = "canceled")
+            return ""
+        iBad += !IsObject(aDigests) || aDigests[1] != StrLower(oEntry.sHash)
+    }
+    return (iBad || iMissing) ? ["intBadCount", iBad, iMissing] : ""
+}
+
+; Writes ___checksums.<ext> at the root of the extracted tree (every file, GNU format, "/" paths, UTF-8),
+; dated with the newest item. Returns "" or a note.
+fxWriteInternalSum(poJob) {
+    sAlgorithm := oApp.oRun.oOptions.sAlgorithm, sRoot := poJob.sExtractDir
+    sText := ""
+    for sRelPath in faTreeFiles(sRoot) {
+        if (!InStr(sRelPath, "\") && flIsInternalSumName(sRelPath))
+            continue
+        sError := ""
+        aDigests := faHashFile(sRoot "\" sRelPath, [sAlgorithm], fsLoc("sbHashing", sRelPath), &sError)
+        if (sError = "canceled")
+            return ""
+        if !IsObject(aDigests)
+            return ["errHash", sRelPath, sError]
+        sText .= fsNewSidecarLine(sAlgorithm, aDigests[1], StrReplace(sRelPath, "\", "/")) "`n"
+    }
+    if (sText = "")
+        return ""
+    sPath := sRoot "\" sInternalSumBase "." oAlgorithms[sAlgorithm].sExtension
+    if ((sError := fsWriteNewTextFile(fsLongPath(sPath), sText)) != "")
+        return ["errWrite", sPath, sError]
+    if poJob.tNewest
+        fsSetTimes(sPath, poJob.tNewest, poJob.tNewest)
+    poJob.lNewInternal := true
+    return ""
+}
+
+; Restores creation/modified dates and attributes of the extracted items from the original listing (after
+; the renames, which change folder dates). Folders last, deepest first.
+fRestoreItems(poRow, psRoot) {
+    aFolders := []
+    for oItem in poRow.aItems {
+        if oItem.lAlt
+            continue
+        sPath := psRoot "\" fsComposedPath(oItem.sPath)
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") = 0xFFFFFFFF) {
+            sPath := psRoot "\" oItem.sPath
+            if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") = 0xFFFFFFFF)
+                continue   ; renamed by 7-Zip on extraction (character not allowed on Windows)
+        }
+        if oItem.lDir {
+            aFolders.Push({sPath: sPath, oItem: oItem})
+            continue
+        }
+        fsSetTimes(sPath, oItem.tCreated, oItem.tModified)
+        if oItem.iAttr
+            DllCall("SetFileAttributesW", "Str", fsLongPath(sPath), "UInt", (oItem.iAttr & 0x2127) || 0x80)
+    }
+    Loop aFolders.Length - 1 {   ; deepest first (longest path first)
+        iPos := A_Index + 1, oCurrent := aFolders[iPos]
+        while (iPos > 1 && StrLen(aFolders[iPos - 1].sPath) < StrLen(oCurrent.sPath))
+            aFolders[iPos] := aFolders[iPos - 1], iPos--
+        aFolders[iPos] := oCurrent
+    }
+    for oFolder in aFolders {
+        fsSetTimes(oFolder.sPath, oFolder.oItem.tCreated, oFolder.oItem.tModified)
+        if (oFolder.oItem.iAttr & 0x2107)
+            DllCall("SetFileAttributesW", "Str", fsLongPath(oFolder.sPath), "UInt", oFolder.oItem.iAttr & 0x2107)
+    }
+}
+
+; Lists an archive (new 7z) through 7z.dll, or 7z.exe with Engine=exe. Returns {sError, aItems}.
+foListArchive(psPath, psPassword) {
+    oTemp := {sPath: psPath, sFolder: fsParentPath(psPath), aParts: [psPath], sKind: "7z", lDataEnc: false, sType: ""
+        , sMethod: "", lSolid: false, iBlocks: 0, aItems: []}
+    if (oApp.sEngine = "exe" || C7z.sDllPath = "") {
+        oList := foRun7zList(psPath, psPassword, psPassword != "")
+        if (oList.iExit != 0)
+            return {sError: fsLastLines(oList.sOutput), aItems: []}
+        fParseSltListing(oTemp, oList.sOutput)
+        return {sError: "", aItems: oTemp.aItems}
+    }
+    sError := ""
+    oStream := CInStream.foOpen([psPath], &sError)
+    if !oStream
+        return {sError: sError, aItems: []}
+    oArchive := ""
+    try {
+        oArchive := foOpenArchive(oStream, oTemp, "7z", psPassword, psPassword != "")
+        if (oArchive.iResult != 0)
+            return {sError: Format("0x{:08X}", oArchive.iResult), aItems: []}
+        fReadListing(oTemp, oArchive.pArchive)
+    } finally {
+        if IsObject(oArchive)
+            fCloseArchive(oArchive)
+        oStream.fClose()
+    }
+    return {sError: "", aItems: oTemp.aItems}
+}
+
+; Compares the new archive's listing with the original one: every original file must be there (same
+; composed path, or same size and CRC when 7-Zip renamed it), with nothing extra; folders and alternate
+; streams at least as many. Root ___checksums files are left out. Returns "" or a note.
+fxCompareListings(poRow, paNewItems) {
+    oNewByPath := Map(), oNewByPath.CaseSense := false
+    aNewFiles := [], iNewAlt := 0, iNewDirs := 0
+    for oItem in paNewItems {
+        if oItem.lAlt
+            iNewAlt++
+        else if oItem.lDir
+            iNewDirs++
+        else if !(!InStr(oItem.sPath, "\") && flIsInternalSumName(oItem.sPath))
+            oNewByPath[oItem.sPath] := oItem, aNewFiles.Push(oItem)
+    }
+    iOldAlt := 0, iOldDirs := 0, aUnmatched := [], oUsed := Map()
+    for oItem in poRow.aItems {
+        if oItem.lAlt {
+            iOldAlt++
+            continue
+        }
+        if oItem.lDir {
+            iOldDirs++
+            continue
+        }
+        if (!InStr(oItem.sPath, "\") && flIsInternalSumName(oItem.sPath))
+            continue
+        sKey := fsComposedPath(oItem.sPath)
+        if (oNewByPath.Has(sKey) && !oUsed.Has(oNewByPath[sKey].iIndex) && flSameContent(oItem, oNewByPath[sKey]))
+            oUsed[oNewByPath[sKey].iIndex] := true
+        else
+            aUnmatched.Push(oItem)
+    }
+    iMissing := 0
+    for oItem in aUnmatched {
+        lFound := false
+        if (oItem.iCrc >= 0)
+            for oNewItem in aNewFiles
+                if (!oUsed.Has(oNewItem.iIndex) && oNewItem.iCrc = oItem.iCrc && oNewItem.iSize = oItem.iSize) {
+                    oUsed[oNewItem.iIndex] := true, lFound := true
+                    break
+                }
+        iMissing += !lFound
+    }
+    iExtra := aNewFiles.Length - oUsed.Count
+    if (iMissing || iExtra || iNewAlt < iOldAlt || iNewDirs < iOldDirs)
+        return ["errCompare", iMissing, iExtra, iOldDirs - iNewDirs > 0 ? iOldDirs - iNewDirs : 0, iOldAlt - iNewAlt > 0 ? iOldAlt - iNewAlt : 0]
+    return ""
+}
+
+flSameContent(poOld, poNew) => poOld.iSize = poNew.iSize && (poOld.iCrc < 0 || poNew.iCrc < 0 || poOld.iCrc = poNew.iCrc)
+
+; Last step: checks the new listing, replaces the original, sidecars, log, row refresh.
+fJobFinish(poJob) {
+    fJobState(poJob, "finish")
+    oRow := poJob.oRow, oOptions := oApp.oRun.oOptions
+    oListing := foListArchive(poJob.sTempArchive, oOptions.sNewPassword)
+    if (oListing.sError != "") {
+        fJobFail(poJob, ["errListNew", oListing.sError])
+        return
+    }
+    if ((xNote := fxCompareListings(oRow, oListing.aItems)) != "") {
+        fJobFail(poJob, xNote)
+        return
+    }
+    iNewSize := foQueryFile(poJob.sTempArchive).iSize
+    tDate := oOptions.lDateNewest && poJob.tNewest ? poJob.tNewest : oRow.tModified
+    sOldName := fsFileName(oRow.sPath), iOldSize := oRow.iSize, sOldType := oRow.sType, sOldId := oRow.sFileId
+    aNotes := []
+    ; hard links: the other names of every volume, read while they still exist
+    oLinkPlan := foLinkPlan(oRow)
+    ; originals out (all volumes), then the new archive takes the name
+    sPasswordTag := (oRow.sPassword != "" && !InStr(oRow.sPwdSource, "srcName")) ? oRow.sPassword : ""
+    sRemoveError := fsDisposeFiles(oRow.aParts, oOptions.sOriginalAction, sPasswordTag, fsArchiveBaseName(sOldName), true, aNotes)
+    lOriginalGone := sRemoveError = ""
+    sFinal := fsUniquePath(poJob.sFinal)
+    if !DllCall("MoveFileW", "Str", fsLongPath(poJob.sTempArchive), "Str", fsLongPath(sFinal)) {
+        poJob.lKeepTemp := true   ; the new archive stays under its temporary name (the original may be gone)
+        fJobFail(poJob, ["errRenameNew", fsFileName(poJob.sTempArchive), OSError(A_LastError).Message])
+        return
+    }
+    fsSetModifiedTime(fsLongPath(sFinal), tDate)
+    sFinalName := fsFileName(sFinal)
+    if !lOriginalGone
+        aNotes.Push(fsLoc("noteOriginalKept", sRemoveError))
+    oRelinked := Map()
+    if (oLinkPlan.aPrimary.Length && oOptions.sLinkMode = "all")
+        oRelinked := foRelinkNew(sFinal, sOldName, oLinkPlan, aNotes)
+    else if oLinkPlan.aPrimary.Length
+        aNotes.Push(fsLoc("noteLinksKept", oLinkPlan.aPrimary.Length))
+    ; hashes of the new archive: new sidecar and lists that named the original
+    iSidecarSize := oOptions.lSizePacked ? iNewSize : oRow.iUnpacked
+    lSidecar := oOptions.lExternalSum && iSidecarSize >= oOptions.iMinBytes && (oOptions.iMaxBytes < 0 || iSidecarSize <= oOptions.iMaxBytes)
+    aAlgorithmKeys := [], oPosition := Map()
+    fNeed(sAlgorithm) {
+        if !oPosition.Has(sAlgorithm)
+            aAlgorithmKeys.Push(sAlgorithm), oPosition[sAlgorithm] := aAlgorithmKeys.Length
+    }
+    if lSidecar
+        fNeed(oOptions.sAlgorithm)
+    if lOriginalGone
+        for oSum in oRow.aSums
+            if !oSum.lSingle
+                fNeed(oSum.sAlgorithm)
+    aDigests := []
+    if aAlgorithmKeys.Length {
+        sError := ""
+        aDigests := faHashFile(sFinal, aAlgorithmKeys, fsLoc("sbHashing", sFinalName), &sError)
+        if !IsObject(aDigests)
+            aNotes.Push(fsLoc("noteSidecarSkipped", sError)), aDigests := "", lSidecar := false
+    }
+    if lOriginalGone {
+        aOldSingles := []
+        for oSum in oRow.aSums {
+            if oSum.lSingle
+                aOldSingles.Push(oSum.sPath)
+            else if IsObject(aDigests) && (sError := fsReplaceListLine(oSum.sPath, sOldName, sFinalName, aDigests[oPosition[oSum.sAlgorithm]])) != ""
+                aNotes.Push(fsFileName(oSum.sPath) ": " sError)
+        }
+        if (aOldSingles.Length && (sError := fsDisposeFiles(aOldSingles, oOptions.sOriginalAction, "", "", false, aNotes)) != "")
+            aNotes.Push(sError)
+    }
+    if lSidecar {
+        sSidecar := sFinal "." oAlgorithms[oOptions.sAlgorithm].sExtension
+        sLine := fsNewSidecarLine(oOptions.sAlgorithm, aDigests[oPosition[oOptions.sAlgorithm]], sFinalName) "`n"
+        if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sLine)) != "")
+            aNotes.Push(fsFileName(sSidecar) ": " sError)
+        else
+            fsSetModifiedTime(fsLongPath(sSidecar), tDate)
+    }
+    fJobReserve(poJob, -1)
+    fsDeleteTree(poJob.sDir)
+    oRun := oApp.oRun
+    oRun.iDone++, oRun.iBytesBefore += iOldSize, oRun.iBytesAfter += iNewSize
+    fAppendLog(oRow.sPath, sFinal, sOldType, iOldSize, iNewSize, oRow.iUnpacked, oRow.sPassword != "", oOptions.sNewPassword != ""
+        , "ok", fsJoinArray(aNotes, " | "))
+    ; the row now shows the new archive (inspected again)
+    oRow.sPath := sFinal, oRow.aParts := [sFinal], oRow.sKind := "7z", oRow.sNameSuffix := ""
+    oInfo := foQueryFile(sFinal)
+    oRow.iSize := oInfo.iSize, oRow.tModified := oInfo.tModifiedFiletime, oRow.iAttr := oInfo.iAttr
+    oRow.aChecksumFiles := faFolderChecksumFiles(oRow.sFolder)
+    oRow.sRepackPassword := oOptions.sNewPassword
+    fResetRow(oRow)
+    fInspectRow(oRow, {lInclFolders: oOptions.lInclFolders, lIntegrity: false, lVerifyInternal: false, lVerifyExternal: false})
+    fRefreshLinks(oRow)
+    fUpdateSiblingRows(sOldId, oRow, oRelinked, oOptions)
+    poJob.sState := "done"
+    oRow.sJob := ["stjDone", fsFormatBytes(iOldSize), fsFormatBytes(iNewSize)
+        , (aNotes.Length ? " — " fsJoinArray(aNotes, " | ") : "")]
+    fUpdateGridRow(oRow)
+}
+
+; Checksum files (known extensions) of a folder.
+faFolderChecksumFiles(psFolder) {
+    aPaths := []
+    for oEntry in faListFolder(psFolder)
+        if (!(oEntry.iAttr & 0x10) && oExtensionAlgorithms.Has(fsExtension(oEntry.sName, 2)))
+            aPaths.Push(psFolder "\" oEntry.sName)
+    return aPaths
+}
+
+; First free name: "x.7z", "x (2).7z", "x (3).7z"...
+fsUniquePath(psPath) {
+    if (DllCall("GetFileAttributesW", "Str", fsLongPath(psPath), "UInt") = 0xFFFFFFFF)
+        return psPath
+    sExtension := fsExtension(fsFileName(psPath), 2)
+    sStem := sExtension = "" ? psPath : SubStr(psPath, 1, -StrLen(sExtension) - 1)
+    Loop 9999 {
+        sCandidate := sStem " (" (A_Index + 1) ")" (sExtension = "" ? "" : "." sExtension)
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sCandidate), "UInt") = 0xFFFFFFFF)
+            return sCandidate
+    }
+    return psPath
+}
+
+; Marks a job failed: removes its temporary files (unless the new archive must stay), logs it.
+;   xNote - [key, params...] or a message.
+fJobFail(poJob, xNote) {
+    fDebug("JOB " poJob.iId " FAILED in " poJob.sState ": " fsNoteText(xNote))
+    if IsObject(poJob.oProcess)
+        fKillProcess(poJob.oProcess), poJob.oProcess := ""
+    fJobCleanup(poJob)
+    poJob.sState := "failed"
+    sText := fsNoteText(xNote)
+    oRun := oApp.oRun
+    oRun.iFailed++
+    oRun.aErrors.Push(fsRelativeToRoot(poJob.oRow.sPath) " — " sText)
+    poJob.oRow.sJob := ["stjFailed", sText]
+    fUpdateGridRow(poJob.oRow)
+    fAppendLog(poJob.oRow.sPath, poJob.lKeepTemp ? poJob.sTempArchive : "", poJob.oRow.sType, poJob.oRow.iSize, -1
+        , poJob.oRow.iUnpacked, poJob.oRow.sPassword != "", oRun.oOptions.sNewPassword != "", "failed", sText)
+}
+
+; Removes a job's temporary folder and unfinished archive, and releases its reservations.
+fJobCleanup(poJob) {
+    if (poJob.sDir != "")
+        fsDeleteTree(poJob.sDir)
+    if (poJob.sTempArchive != "" && !poJob.lKeepTemp)
+        fsDeleteTree(poJob.sTempArchive)
+    fJobReserve(poJob, -1)
+}
+
+; End of the run: virtual disks detached, temporary folders removed, summary.
+fFinishRun() {
+    SetTimer(fRunTick, 0)
+    oRun := oApp.oRun
+    oApp.oRun := ""
+    fRemoveRunTemp()
+    fSetBusy(false)
+    fApplyColumnLayout()
+    fSetStatus(fsLoc("sbRepackDone", oRun.iDone, oRun.iFailed, fsFormatBytes(oRun.iBytesBefore), fsFormatBytes(oRun.iBytesAfter)))
+    fShowErrors(oRun.aErrors, "errsRepack")
+}
+
+; Cancel (button, closing the window or exit): stops the 7z.exe processes, cleans up, ends the run.
+fCancelRun() {
+    oRun := oApp.oRun
+    if !IsObject(oRun)
+        return
+    SetTimer(fRunTick, 0)
+    fDebug("RUN CANCELED | done " oRun.iDone " | failed " oRun.iFailed)
+    for oJob in oRun.aJobs {
+        if (oJob.sState = "done" || oJob.sState = "failed")
+            continue
+        if IsObject(oJob.oProcess)
+            fKillProcess(oJob.oProcess), oJob.oProcess := ""
+        if (oJob.sState != "queued")
+            fDebug("JOB " oJob.iId " canceled in " oJob.sState ", temporary files removed"), fJobCleanup(oJob)
+        oJob.sState := "failed"
+        oJob.oRow.sJob := ["stjCanceled"]
+        try fUpdateGridRow(oJob.oRow)
+    }
+    oApp.oRun := ""
+    fRemoveRunTemp()
+    try {
+        fSetBusy(false)
+        fSetStatus(fsLoc("sbRepackCanceled", oRun.iDone, oRun.iFailed))
+    }
+}
+
+fRemoveRunTemp() {
+    CVhd.fDetachAll()
+    fsDeleteTree(A_Temp "\" sAppName "-" DllCall("GetCurrentProcessId"))
+    DllCall("RemoveDirectoryW", "Str", fsLongPath(A_Temp "\" sAppName "-vhd"))
+}
+
+; Appends one line to ArchiveRepacker-log.tsv (UTF-8; header written when the file is new). Passwords
+; are never written, only whether there was one.
+fAppendLog(psOldPath, psNewPath, psOldType, piOldSize, piNewSize, piUnpacked, plHadPassword, plNewPassword, psResult, psNote) {
+    sLine := ""
+    if !FileExist(sLogPath)
+        sLine .= "Date`tResult`tOriginal`tNew`tType`tOriginal bytes`tNew bytes`tUnpacked bytes`tHad password`tNew password`tNote`r`n"
+    aFields := [FormatTime(, "yyyy-MM-dd HH:mm:ss"), psResult, psOldPath, psNewPath, psOldType, piOldSize
+        , piNewSize >= 0 ? piNewSize : "", piUnpacked >= 0 ? piUnpacked : "", plHadPassword ? "yes" : "no", plNewPassword ? "yes" : "no", psNote]
+    for xField in aFields
+        sLine .= (A_Index > 1 ? "`t" : "") StrReplace(StrReplace(StrReplace(xField, "`t", " "), "`r", " "), "`n", " ")
+    try FileAppend(sLine "`r`n", sLogPath, "UTF-8")
+}
+
+; ----------------------------------------------------------------------------- processes
+; Starts a hidden process with stdin = NUL and stdout/stderr written to a log file.
+;   psCommand - full command line; psWorkDir - working folder ("" = current); psLogFile - output file
+;   (created/replaced); piPriority - priority class (0 = normal); psErrorFile - separate file for stderr
+;   ("" = same as stdout).
+; Returns {hProcess (0 on failure), iPid, sError}.
+foStartProcess(psCommand, psWorkDir, psLogFile, piPriority := 0, psErrorFile := "") {
+    oResult := {hProcess: 0, iPid: 0, sError: ""}
+    oSecurity := Buffer(24, 0)                    ; SECURITY_ATTRIBUTES, inheritable handles
+    NumPut("UInt", 24, oSecurity, 0), NumPut("Int", 1, oSecurity, 16)
+    hLog := DllCall("CreateFileW", "Str", fsLongPath(psLogFile), "UInt", 0x40000000, "UInt", 3, "Ptr", oSecurity, "UInt", 2, "UInt", 0x80, "Ptr", 0, "Ptr")
+    if (hLog = -1) {
+        oResult.sError := OSError(A_LastError).Message
+        return oResult
+    }
+    hError := psErrorFile = "" ? -1
+        : DllCall("CreateFileW", "Str", fsLongPath(psErrorFile), "UInt", 0x40000000, "UInt", 3, "Ptr", oSecurity, "UInt", 2, "UInt", 0x80, "Ptr", 0, "Ptr")
+    hNul := DllCall("CreateFileW", "Str", "NUL", "UInt", 0x80000000, "UInt", 3, "Ptr", oSecurity, "UInt", 3, "UInt", 0, "Ptr", 0, "Ptr")
+    oStartup := Buffer(104, 0)                    ; STARTUPINFOW (x64)
+    NumPut("UInt", 104, oStartup, 0)
+    NumPut("UInt", 0x101, oStartup, 60)           ; STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
+    NumPut("UShort", 0, oStartup, 64)             ; SW_HIDE
+    NumPut("Ptr", hNul = -1 ? 0 : hNul, oStartup, 80)
+    NumPut("Ptr", hLog, oStartup, 88), NumPut("Ptr", hError != -1 ? hError : hLog, oStartup, 96)
+    oProcessInfo := Buffer(24, 0)
+    sCommandLine := psCommand   ; CreateProcessW may modify the buffer
+    lStarted := DllCall("CreateProcessW", "Ptr", 0, "Str", sCommandLine, "Ptr", 0, "Ptr", 0, "Int", 1
+        , "UInt", 0x08000400 | piPriority      ; CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+        , "Ptr", 0, "Ptr", psWorkDir = "" ? 0 : StrPtr(psWorkDir), "Ptr", oStartup, "Ptr", oProcessInfo)
+    iLastError := A_LastError
+    DllCall("CloseHandle", "Ptr", hLog)
+    if (hError != -1)
+        DllCall("CloseHandle", "Ptr", hError)
+    if (hNul != -1)
+        DllCall("CloseHandle", "Ptr", hNul)
+    if !lStarted {
+        oResult.sError := OSError(iLastError).Message
+        return oResult
+    }
+    DllCall("CloseHandle", "Ptr", NumGet(oProcessInfo, 8, "Ptr"))   ; thread handle
+    oResult.hProcess := NumGet(oProcessInfo, 0, "Ptr"), oResult.iPid := NumGet(oProcessInfo, 16, "UInt")
+    return oResult
+}
+
+; Tells whether a started process is still running.
+flProcessRunning(poProcess) => poProcess.hProcess && DllCall("WaitForSingleObject", "Ptr", poProcess.hProcess, "UInt", 0, "UInt") = 0x102
+
+; Exit code of a finished process (-1 when unknown); closes its handle.
+fiProcessExit(poProcess) {
+    if !poProcess.hProcess
+        return -1
+    iExitCode := -1
+    if !DllCall("GetExitCodeProcess", "Ptr", poProcess.hProcess, "UInt*", &iExitCode)
+        iExitCode := -1
+    DllCall("CloseHandle", "Ptr", poProcess.hProcess)
+    poProcess.hProcess := 0
+    return iExitCode
+}
+
+; Stops a running process and waits for it (up to 5 s); closes its handle.
+fKillProcess(poProcess) {
+    if !poProcess.hProcess
+        return
+    DllCall("TerminateProcess", "Ptr", poProcess.hProcess, "UInt", 1)
+    DllCall("WaitForSingleObject", "Ptr", poProcess.hProcess, "UInt", 5000)
+    DllCall("CloseHandle", "Ptr", poProcess.hProcess)
+    poProcess.hProcess := 0
+}
+
+; Quotes one argument for 7z.exe. 7-Zip's own parser only toggles quoting at each " (no backslash
+; escapes), so the whole argument is quoted; a " inside cannot be passed (callers refuse it first).
+fsQuote7z(psArgument) => '"' psArgument '"'
+
+; Quotes one argument for the C runtime parser (Run): backslashes before a quote are doubled.
+fsQuoteArgument(psArgument) {
+    if (psArgument != "" && !RegExMatch(Chr(1) psArgument Chr(1), '[ \t"]'))
+        return psArgument
+    sQuoted := '"', iSlashes := 0
+    Loop Parse psArgument {
+        if (A_LoopField = "\") {
+            iSlashes++
+            continue
+        }
+        if (A_LoopField = '"')
+            sQuoted .= fsRepeat("\", iSlashes * 2 + 1) '"'
+        else
+            sQuoted .= fsRepeat("\", iSlashes) A_LoopField
+        iSlashes := 0
+    }
+    return sQuoted fsRepeat("\", iSlashes * 2) '"'
+}
+
+fsRepeat(psText, piCount) {
+    sResult := ""
+    Loop piCount
+        sResult .= psText
+    return sResult
+}
+
+; Path form given to 7z.exe: long paths get the \\?\ prefix (7-Zip accepts it), short ones stay readable.
+fs7zPath(psPath) => StrLen(psPath) > 240 ? fsLongPath(psPath) : psPath
+
+; ----------------------------------------------------------------------------- file operations
+; Creates a folder and its missing parents. Returns "" or an error message.
+fsCreateFolder(psPath) {
+    if (DllCall("GetFileAttributesW", "Str", fsApiPath(psPath), "UInt") != 0xFFFFFFFF)
+        return ""
+    sParent := fsParentPath(psPath)
+    if (sParent != psPath && StrLen(sParent) > 3 && (sError := fsCreateFolder(sParent)) != "")
+        return sError
+    if !DllCall("CreateDirectoryW", "Str", fsLongPath(psPath), "Ptr", 0) && A_LastError != 183
+        return OSError(A_LastError).Message
+    return ""
+}
+
+; Deletes a folder tree (read-only items included; links and junctions are removed, not followed).
+; Returns "" or the first error message.
+fsDeleteTree(psPath) {
+    iAttributes := DllCall("GetFileAttributesW", "Str", fsLongPath(psPath), "UInt")
+    if (iAttributes = 0xFFFFFFFF)
+        return ""
+    if (iAttributes & 0x1)
+        DllCall("SetFileAttributesW", "Str", fsLongPath(psPath), "UInt", iAttributes & ~0x1)
+    if !(iAttributes & 0x10)
+        return DllCall("DeleteFileW", "Str", fsLongPath(psPath)) ? "" : OSError(A_LastError).Message
+    sFirstError := ""
+    if !(iAttributes & 0x400) {
+        for oEntry in faListFolder(psPath) {
+            sError := fsDeleteTree(psPath "\" oEntry.sName)
+            if (sFirstError = "")
+                sFirstError := sError
+        }
+    }
+    if !DllCall("RemoveDirectoryW", "Str", fsLongPath(psPath)) && sFirstError = ""
+        sFirstError := OSError(A_LastError).Message
+    return sFirstError
+}
+
+; Lists a folder: [{sName, iAttr, iSize}] (no "." / "..").
+faListFolder(psPath) {
+    aEntries := []
+    oData := Buffer(592, 0)
+    hFind := DllCall("FindFirstFileExW", "Str", fsLongPath(psPath) "\*", "Int", 1, "Ptr", oData, "Int", 0, "Ptr", 0, "UInt", 2, "Ptr")
+    if (hFind = -1)
+        return aEntries
+    loop {
+        sName := StrGet(oData.Ptr + 44, 260, "UTF-16")
+        if (sName != "." && sName != "..")
+            aEntries.Push({sName: sName, iAttr: NumGet(oData, 0, "UInt")
+                , iSize: (NumGet(oData, 28, "UInt") << 32) | NumGet(oData, 32, "UInt")})
+        if !DllCall("FindNextFileW", "Ptr", hFind, "Ptr", oData)
+            break
+    }
+    DllCall("FindClose", "Ptr", hFind)
+    return aEntries
+}
+
+; Files of a tree, relative paths ("\"), sorted. Reparse points are not entered.
+;   psRoot - folder; psPrefix - internal (recursion).
+faTreeFiles(psRoot, psPrefix := "") {
+    aFiles := []
+    for oEntry in faListFolder(psPrefix = "" ? psRoot : psRoot "\" psPrefix) {
+        sRelPath := psPrefix = "" ? oEntry.sName : psPrefix "\" oEntry.sName
+        if !(oEntry.iAttr & 0x10)
+            aFiles.Push(sRelPath)
+        else if !(oEntry.iAttr & 0x400)
+            for sSubPath in faTreeFiles(psRoot, sRelPath)
+                aFiles.Push(sSubPath)
+    }
+    if (psPrefix = "" && aFiles.Length > 1) {
+        sText := ""
+        for sRelPath in aFiles
+            sText .= sRelPath "`n"
+        aFiles := StrSplit(Sort(RTrim(sText, "`n"), "C"), "`n")
+    }
+    return aFiles
+}
+
+; Composes decomposed names (NFD -> NFC) in a tree, deepest first. Returns the number of renamed items;
+; names whose composed form already exists are left as they are.
+;   psFolder - folder whose content is checked.
+fiComposeTree(psFolder) {
+    iRenamed := 0
+    for oEntry in faListFolder(psFolder) {
+        sPath := psFolder "\" oEntry.sName
+        if ((oEntry.iAttr & 0x10) && !(oEntry.iAttr & 0x400))
+            iRenamed += fiComposeTree(sPath)
+        sComposed := CNameRules.fsNfc(oEntry.sName)
+        if (sComposed == oEntry.sName)
+            continue
+        sNewPath := psFolder "\" sComposed
+        if (sComposed != oEntry.sName && DllCall("GetFileAttributesW", "Str", fsLongPath(sNewPath), "UInt") != 0xFFFFFFFF)
+            continue   ; another item already has the composed name (compared without case)
+        if DllCall("MoveFileW", "Str", fsLongPath(sPath), "Str", fsLongPath(sNewPath))
+            iRenamed++
+    }
+    return iRenamed
+}
+
+; Relative path with every component composed (NFC).
+fsComposedPath(psRelPath) {
+    sResult := ""
+    for sComponent in StrSplit(psRelPath, "\")
+        sResult .= (A_Index > 1 ? "\" : "") CNameRules.fsNfc(sComponent)
+    return sResult
+}
+
+; Sets the creation and modified dates of a file or folder (0 = leave that date). Returns "" or a message.
+fsSetTimes(psPath, ptCreated, ptModified) {
+    hHandle := DllCall("CreateFileW", "Str", fsLongPath(psPath), "UInt", 0x100, "UInt", 7, "Ptr", 0, "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if (hHandle = -1)
+        return OSError(A_LastError).Message
+    oCreated := Buffer(8), oModified := Buffer(8)
+    NumPut("Int64", ptCreated, oCreated), NumPut("Int64", ptModified, oModified)
+    lOk := DllCall("SetFileTime", "Ptr", hHandle, "Ptr", ptCreated ? oCreated.Ptr : 0, "Ptr", 0, "Ptr", ptModified ? oModified.Ptr : 0)
+    iLastError := A_LastError
+    DllCall("CloseHandle", "Ptr", hHandle)
+    return lOk ? "" : OSError(iLastError).Message
+}
+
+; Sends files to the Recycle Bin (one call) or deletes them permanently. Returns "" or an error message.
+; Windows deletes permanently, without asking, what its bin cannot take: callers go through
+; fsDisposeFiles, which checks the drive's bin first (fsRecycleBinProblem).
+;   paPaths - full paths; plRecycle - true for the Recycle Bin.
+fsRemoveFiles(paPaths, plRecycle) {
+    if !plRecycle {
+        for sPath in paPaths {
+            sLong := fsLongPath(sPath)
+            iAttributes := DllCall("GetFileAttributesW", "Str", sLong, "UInt")
+            if (iAttributes = 0xFFFFFFFF)
+                continue
+            if (iAttributes & 0x1)
+                DllCall("SetFileAttributesW", "Str", sLong, "UInt", iAttributes & ~0x1)
+            if !DllCall("DeleteFileW", "Str", sLong)
+                return fsFileName(sPath) ": " OSError(A_LastError).Message
+        }
+        return ""
+    }
+    ; SHFileOperation does not take \\?\ paths: long paths go by their short (8.3) form
+    sList := ""
+    for sPath in paPaths {
+        sShellPath := sPath
+        if (StrLen(sPath) > 259) {
+            oShort := Buffer(2 * 32768, 0)
+            if !DllCall("GetShortPathNameW", "Str", fsLongPath(sPath), "Ptr", oShort, "UInt", 32768)
+                return fsLoc("errRecycleLong", fsFileName(sPath))
+            sShellPath := StrGet(oShort)
+            sShellPath := SubStr(sShellPath, 1, 8) = "\\?\UNC\" ? "\\" SubStr(sShellPath, 9) : SubStr(sShellPath, 1, 4) = "\\?\" ? SubStr(sShellPath, 5) : sShellPath
+            if (StrLen(sShellPath) > 259)
+                return fsLoc("errRecycleLong", fsFileName(sPath))
+        }
+        sList .= sShellPath "|"
+    }
+    if (sList = "")
+        return ""
+    iChars := StrLen(sList)
+    oFrom := Buffer((iChars + 1) * 2, 0)
+    StrPut(sList, oFrom, "UTF-16")
+    Loop iChars   ; "|" -> NUL: double-NUL-terminated list
+        if (NumGet(oFrom, (A_Index - 1) * 2, "UShort") = 0x7C)
+            NumPut("UShort", 0, oFrom, (A_Index - 1) * 2)
+    oOperation := Buffer(56, 0)                   ; SHFILEOPSTRUCTW (x64)
+    NumPut("Ptr", oMainWin.Hwnd, oOperation, 0)
+    NumPut("UInt", 3, oOperation, 8)              ; FO_DELETE
+    NumPut("Ptr", oFrom.Ptr, oOperation, 16)
+    ; FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI
+    NumPut("UShort", 0x40 | 0x10 | 0x4000 | 0x4 | 0x400, oOperation, 32)
+    iResult := DllCall("shell32\SHFileOperationW", "Ptr", oOperation, "Int")
+    if (iResult || NumGet(oOperation, 36, "Int"))
+        return fsLoc("errRecycle", Format("0x{:X}", iResult))
+    for sPath in paPaths
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") != 0xFFFFFFFF)
+            return fsLoc("errRecycle", fsFileName(sPath))
+    return ""
+}
+
+; ----------------------------------------------------------------------------- Windows duplicates
+; Flags Windows' duplicate names: "name (N).ext" (N = 1 to 999, as Windows/browsers add for a second
+; download) next to "name.ext" in the same folder, with identical content: the same file (hard link) or
+; the same size and the same XXH3-128 hash. Single-volume archives only; online-only files are not read.
+; Returns how many rows were flagged.
+fiDetectDuplicates() {
+    iCount := 0
+    for oRow in oApp.aRows {
+        oRow.sDuplicateOf := "", oRow.lDuplicateSameFile := false
+        if (oRow.lRemoved || oRow.aParts.Length != 1 || oApp.lCancel)
+            continue
+        sOriginal := fsWindowsDuplicateOf(fsFileName(oRow.sPath))
+        if (sOriginal = "")
+            continue
+        sOriginalPath := oRow.sFolder "\" sOriginal
+        oInfo := foQueryFile(sOriginalPath)
+        if (!oInfo.lExists || oInfo.iSize != oRow.iSize)
+            continue
+        if (oRow.sFileId != "" && foLinkInfo(sOriginalPath).sId = oRow.sFileId)
+            oRow.sDuplicateOf := sOriginal, oRow.lDuplicateSameFile := true
+        else if (!flIsOnlineOnly(oRow.iAttr) && !flIsOnlineOnly(oInfo.iAttr) && flSameFileContent(oRow.sPath, sOriginalPath))
+            oRow.sDuplicateOf := sOriginal
+        if (oRow.sDuplicateOf != "")
+            iCount++, fUpdateGridRow(oRow)
+    }
+    return iCount
+}
+
+; "x (12).zip" -> "x.zip"; "" when the name has no Windows duplicate suffix. No RegEx (PCRE -10 safe).
+;   psName - file name.
+fsWindowsDuplicateOf(psName) {
+    iDot := InStr(psName, ".", , -1)
+    sStem := iDot > 1 ? SubStr(psName, 1, iDot - 1) : psName
+    sExtension := iDot > 1 ? SubStr(psName, iDot) : ""
+    if (SubStr(sStem, -1) != ")")
+        return ""
+    iOpen := InStr(sStem, " (", , -1)
+    if (iOpen <= 1)
+        return ""
+    sNumber := SubStr(sStem, iOpen + 2, StrLen(sStem) - iOpen - 2)
+    if (sNumber = "" || StrLen(sNumber) > 3 || !IsDigit(sNumber))
+        return ""
+    return SubStr(sStem, 1, iOpen - 1) sExtension
+}
+
+; True when two files of the same size have the same XXH3-128 hash.
+flSameFileContent(psPathA, psPathB) {
+    sError := ""
+    fShowProgress(fsLoc("sbCheckingDup", fsRelativeToRoot(psPathA)))
+    aDigestA := faHashFile(psPathA, ["XXH128"], fsLoc("sbCheckingDup", fsFileName(psPathA)), &sError)
+    if !IsObject(aDigestA)
+        return false
+    aDigestB := faHashFile(psPathB, ["XXH128"], fsLoc("sbCheckingDup", fsFileName(psPathB)), &sError)
+    return IsObject(aDigestB) && aDigestA[1] = aDigestB[1]
+}
+
+; "Delete checked duplicates": the checked rows flagged as duplicates (and their single sidecars) are
+; taken away as chosen in "Original:" (Recycle Bin after its checks, move to \ArchiveRepackerTrash, or
+; permanent delete), after a confirmation. The file named in "Duplicate of" must still exist.
+fDeleteDuplicates(*) {
+    aRows := []
+    for iIndex in faCheckedIndexes()
+        if (oApp.aRows[iIndex].sDuplicateOf != "")
+            aRows.Push(oApp.aRows[iIndex])
+    if !aRows.Length
+        return
+    oMainWin.Opt("+OwnDialogs")
+    if (MsgBox(fsLoc("askDeleteDup", aRows.Length, oUi.ddlOriginal.Text), fsLoc("appTitle"), "OKCancel Icon? Default2") != "OK")
+        return
+    sAction := ["recycle", "move", "delete"][oUi.ddlOriginal.Value]
+    aErrors := [], aInfo := [], iDone := 0
+    oUi.lv.Opt("-Redraw")
+    for oRow in aRows {
+        sOriginalPath := oRow.sFolder "\" oRow.sDuplicateOf
+        if !foQueryFile(sOriginalPath).lExists {
+            aErrors.Push(fsRelativeToRoot(oRow.sPath) " — " fsLoc("errOpen", oRow.sDuplicateOf))
+            continue
+        }
+        aNotes := []
+        sPasswordTag := (oRow.sPassword != "" && !InStr(oRow.sPwdSource, "srcName")) ? oRow.sPassword : ""
+        sError := fsDisposeFiles([oRow.sPath], sAction, sPasswordTag, fsArchiveBaseName(fsFileName(oRow.sPath)), true, aNotes)
+        if (sError != "") {
+            aErrors.Push(fsRelativeToRoot(oRow.sPath) " — " sError)
+            continue
+        }
+        aSingles := []
+        for oSum in oRow.aSums
+            if oSum.lSingle
+                aSingles.Push(oSum.sPath)
+        if aSingles.Length
+            fsDisposeFiles(aSingles, sAction, "", "", false, aNotes)
+        for sNote in aNotes
+            aInfo.Push(fsFileName(oRow.sPath) " — " sNote)
+        fAppendLog(oRow.sPath, "", oRow.sType, oRow.iSize, -1, oRow.iUnpacked, oRow.sPassword != "", false
+            , "duplicate removed", "duplicate of " oRow.sDuplicateOf " | " fsJoinArray(aNotes, " | "))
+        sOldId := oRow.sFileId
+        oRow.lRemoved := true, oRow.sDuplicateOf := "", oRow.lPending := false, oRow.sFileId := ""
+        if (iGridRow := fiGridRowOf(oRow))
+            oUi.lv.Delete(iGridRow)
+        iDone++
+        if (sOldId != "")   ; names of the same file now have one link less
+            for oOther in oApp.aRows
+                if (!oOther.lRemoved && oOther.sFileId = sOldId)
+                    fRefreshLinks(oOther), fUpdateGridRow(oOther)
+    }
+    fComputeStripes()
+    oUi.lv.Opt("+Redraw")
+    fUpdateButtonStates()
+    fSetStatus(fsLoc("sbDupDone", iDone, aErrors.Length))
+    fShowErrors(aErrors, "errsDup")
+    if aInfo.Length
+        fShowErrors(aInfo, "infoDup")
+}
+
+; ----------------------------------------------------------------------------- Space on several selected rows
+; WM_KEYDOWN: Space on the grid with several rows selected cycles: 1) toggles the focused row only,
+; 2) checks every selected row, 3) unchecks them. A new selection starts again at 1. With one row
+; selected, Space keeps its normal behaviour.
+fOnGridKeyDown(pwParam, plParam, piMsg, phWnd) {
+    if (phWnd != oUi.lv.Hwnd || pwParam != 0x20 || oApp.lBusy || oUi.lv.GetCount("Selected") < 2)
+        return
+    oApp.iSpaceStage := Mod(oApp.iSpaceStage, 3) + 1
+    oApp.lBulkCheck := true
+    if (oApp.iSpaceStage = 1) {
+        if (iFocused := oUi.lv.GetNext(0, "F"))
+            oUi.lv.Modify(iFocused, (SendMessage(0x102C, iFocused - 1, 0xF000, oUi.lv) >> 12) = 2 ? "-Check" : "Check")
+    } else {
+        iGridRow := 0
+        while (iGridRow := oUi.lv.GetNext(iGridRow))
+            oUi.lv.Modify(iGridRow, oApp.iSpaceStage = 2 ? "Check" : "-Check")
+    }
+    oApp.lBulkCheck := false
+    fUpdateButtonStates()
+    return 0
+}
+
+; ----------------------------------------------------------------------------- original: recycle / move / delete
+; Takes files out of the way as chosen in "Original:": "recycle" (Recycle Bin), "move" (folder
+; sRepackedFolder at the root of the file's volume, same relative path) or "delete" (permanently).
+; Windows deletes permanently, without asking, what its bin cannot take, so "recycle" first checks the
+; drive (fsRecycleBinProblem) and moves the files instead when the bin would not keep them: a file is
+; never deleted permanently unless "delete" was chosen. Returns "" or an error message (files not handled
+; stay where they are).
+;   paPaths - full paths; psAction - "recycle", "move" or "delete"; psPasswordTag - password put in the
+;   moved names ("" = none); psBaseName - archive base name (where _PASS_<password> goes); plArchive -
+;   true for the archive's own volumes (notes are added), false for sidecars; paNotes - output: notes.
+fsDisposeFiles(paPaths, psAction, psPasswordTag, psBaseName, plArchive, paNotes) {
+    aPaths := []
+    for sPath in paPaths
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") != 0xFFFFFFFF)
+            aPaths.Push(sPath)
+    if !aPaths.Length
+        return ""
+    if (psAction = "recycle") {
+        iBytes := 0
+        for sPath in aPaths
+            iBytes += Max(0, foQueryFile(sPath).iSize)
+        if ((sProblem := fsRecycleBinProblem(aPaths[1], iBytes)) = "")
+            return fsRemoveFiles(aPaths, true)
+        fDebug("  Recycle Bin not used: " sProblem)
+        if plArchive
+            paNotes.Push(sProblem)
+        psAction := "move"
+    }
+    if (psAction = "delete")
+        return fsRemoveFiles(aPaths, false)
+    sTargetFolder := ""
+    for sPath in aPaths {
+        sTarget := ""
+        if ((sError := fsMoveToRepacked(sPath, psPasswordTag, psBaseName, &sTarget, paNotes)) != "")
+            return sError
+        sTargetFolder := fsParentPath(sTarget)
+    }
+    if plArchive
+        paNotes.Push(fsLoc("noteMovedTo", sTargetFolder))   ; the folder only: the log never gets passwords
+    return ""
+}
+
+; Tells why the Recycle Bin of a file's drive would NOT keep piBytes more, or "" when it would:
+; policy NoRecycleFiles; not a fixed drive (removable drives, also a VeraCrypt volume mounted as
+; removable, network shares, optical and RAM drives have no bin); bin set to "Don't move files to the
+; Recycle Bin" (NukeOnDelete); more than the bin's maximum size (Windows would delete permanently); or
+; more than its free room (Windows would silently drop older items, or part of what is being recycled).
+;   psPath - full path of a file on that drive; piBytes - total size to recycle.
+fsRecycleBinProblem(psPath, piBytes) {
+    for sHive in ["HKCU", "HKLM"] {
+        iPolicy := 0
+        try iPolicy := RegRead(sHive "\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRecycleFiles")
+        if (iPolicy = 1)
+            return fsLoc("binPolicy")
+    }
+    sVolume := fsVolumePath(psPath)
+    if (DllCall("GetDriveTypeW", "Str", sVolume, "UInt") != 3)   ; DRIVE_FIXED
+        return fsLoc("binNone", sVolume)
+    ; per-volume settings: HKCU\...\BitBucket\Volume\{GUID} (NukeOnDelete, MaxCapacity in MB)
+    oVolumeName := Buffer(2 * 64, 0), sKey := "", iNuke := 0, iMaxMegabytes := -1
+    if DllCall("GetVolumeNameForVolumeMountPointW", "Str", sVolume, "Ptr", oVolumeName, "UInt", 64) {
+        sVolumeName := StrGet(oVolumeName)   ; "\\?\Volume{GUID}\"
+        iOpen := InStr(sVolumeName, "{"), iClose := InStr(sVolumeName, "}")
+        if (iOpen && iClose > iOpen)
+            sKey := "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" SubStr(sVolumeName, iOpen, iClose - iOpen + 1)
+    }
+    if (sKey != "") {
+        try iNuke := RegRead(sKey, "NukeOnDelete")
+        try iMaxMegabytes := RegRead(sKey, "MaxCapacity")
+    }
+    if (iNuke = 1)
+        return fsLoc("binOff", sVolume)
+    if (iMaxMegabytes >= 0)
+        iMaxBytes := iMaxMegabytes * 1024 ** 2
+    else {   ; never configured: Windows' default, 10 % of the first 40 GB + 5 % of the rest
+        iTotal := 0
+        DllCall("GetDiskFreeSpaceExW", "Str", sVolume, "Ptr", 0, "Int64*", &iTotal, "Ptr", 0)
+        i40Gb := 40 * 1024 ** 3
+        iMaxBytes := iTotal <= i40Gb ? iTotal // 10 : i40Gb // 10 + (iTotal - i40Gb) // 20
+    }
+    if (piBytes > iMaxBytes)
+        return fsLoc("binTooSmall", sVolume, fsFormatBytes(piBytes), fsFormatBytes(iMaxBytes))
+    oQuery := Buffer(24, 0)   ; SHQUERYRBINFO (x64): cbSize, i64Size, i64NumItems
+    NumPut("UInt", 24, oQuery, 0)
+    iUsed := DllCall("shell32\SHQueryRecycleBinW", "Str", sVolume, "Ptr", oQuery, "Int") = 0 ? NumGet(oQuery, 8, "Int64") : 0
+    if (iUsed + piBytes > iMaxBytes)
+        return fsLoc("binFull", sVolume, fsFormatBytes(piBytes), fsFormatBytes(iUsed), fsFormatBytes(iMaxBytes))
+    return ""
+}
+
+; Moves a file to sRepackedFolder at the root of its volume, keeping its relative path. When a password
+; is given, the name gets _PASS_<password> after the archive's base name (Rafael's pattern); a password
+; that cannot go into a name (characters not allowed, or name too long) is written to
+; "<moved name>.password.txt" instead. Returns "" or an error message.
+;   psPath - full path; psPasswordTag - password ("" = none); psBaseName - archive base name;
+;   psTarget - output: the new path; paNotes - output: notes.
+fsMoveToRepacked(psPath, psPasswordTag, psBaseName, &psTarget, paNotes) {
+    psTarget := ""
+    sVolume := fsVolumePath(psPath)
+    if (SubStr(psPath, 1, StrLen(sVolume)) != sVolume)
+        sVolume := SubStr(psPath, 1, 3)
+    sRelPath := SubStr(psPath, StrLen(sVolume) + 1)
+    sName := fsFileName(psPath)
+    lTagged := false
+    if (psPasswordTag != "" && psBaseName != "" && flNameSafePassword(psPasswordTag)
+            && SubStr(sName, 1, StrLen(psBaseName)) = psBaseName && StrLen(sName) + 6 + StrLen(psPasswordTag) <= 255)
+        sName := psBaseName "_PASS_" psPasswordTag SubStr(sName, StrLen(psBaseName) + 1), lTagged := true
+    sFolder := RTrim(sVolume, "\") "\" sRepackedFolder (InStr(sRelPath, "\") ? "\" fsParentPath(sRelPath) : "")
+    if ((sError := fsCreateFolder(sFolder)) != "")
+        return fsLoc("errMove", fsFileName(psPath), sError)
+    sTarget := fsUniquePath(sFolder "\" sName)
+    if !DllCall("MoveFileExW", "Str", fsLongPath(psPath), "Str", fsLongPath(sTarget), "UInt", 0x2 | 0x8)   ; COPY_ALLOWED | WRITE_THROUGH
+        return fsLoc("errMove", fsFileName(psPath), OSError(A_LastError).Message)
+    psTarget := sTarget
+    if (psPasswordTag != "" && !lTagged) {
+        sPasswordFile := sTarget ".password.txt"
+        if (fsWriteNewTextFile(fsLongPath(sPasswordFile), psPasswordTag "`n") = "")
+            paNotes.Push(fsLoc("notePasswordFile", fsFileName(sPasswordFile)))
+    }
+    return ""
+}
+
+; True when a password can be part of a file name (no control characters, none of \ / : * ? " < > |).
+flNameSafePassword(psPassword) {
+    Loop Parse psPassword
+        if (Ord(A_LoopField) < 32 || InStr('\/:*?"<>|', A_LoopField))
+            return false
+    return true
+}
+
+; ----------------------------------------------------------------------------- hard links
+; Option "Hard links:": "all" (every name follows), "skip" (several links: left alone) or "copy" (only
+; this name; it becomes independent).
+fsLinkMode() => ["all", "skip", "copy"][oUi.ddlHardLinks.Value]
+
+; Reads a file's link count and identity (volume serial + file index) through a handle (links not
+; followed, online-only files not downloaded). Returns {lOk, iLinks, sId}; iLinks 1 and sId "" when unreadable.
+;   psPath - full path without the \\?\ prefix.
+foLinkInfo(psPath) {
+    oInfo := {lOk: false, iLinks: 1, sId: ""}
+    ; FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    hFileHandle := DllCall("CreateFileW", "Str", fsLongPath(psPath), "UInt", 0x80, "UInt", 7, "Ptr", 0, "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if (hFileHandle = -1)
+        return oInfo
+    oFileInfo := Buffer(52, 0)   ; BY_HANDLE_FILE_INFORMATION
+    if DllCall("GetFileInformationByHandle", "Ptr", hFileHandle, "Ptr", oFileInfo) {
+        oInfo.lOk := true
+        oInfo.iLinks := NumGet(oFileInfo, 40, "UInt")
+        oInfo.sId := Format("{:08X}-{:08X}{:08X}", NumGet(oFileInfo, 28, "UInt"), NumGet(oFileInfo, 44, "UInt"), NumGet(oFileInfo, 48, "UInt"))
+    }
+    DllCall("CloseHandle", "Ptr", hFileHandle)
+    return oInfo
+}
+
+; Refreshes a row's link data: iLinks (largest count among its volumes) and sFileId (first volume).
+fRefreshLinks(poRow) {
+    poRow.iLinks := 1, poRow.sFileId := ""
+    for sPart in poRow.aParts {
+        oInfo := foLinkInfo(sPart)
+        poRow.iLinks := Max(poRow.iLinks, oInfo.iLinks)
+        if (sPart = poRow.sPath)
+            poRow.sFileId := oInfo.sId
+    }
+}
+
+; Returns every name (full path) of a file, the given one included; [psPath] when they cannot be read
+; (FindFirstFileNameW works on local NTFS). The names come relative to the volume, whose root (drive
+; letter or mount folder) is put back in front.
+;   psPath - full path without the \\?\ prefix.
+faHardLinkPaths(psPath) {
+    sVolume := RTrim(fsVolumePath(psPath), "\")
+    iChars := 32768
+    oName := Buffer(iChars * 2, 0), iLength := iChars
+    hFind := DllCall("FindFirstFileNameW", "Str", fsLongPath(psPath), "UInt", 0, "UInt*", &iLength, "Ptr", oName, "Ptr")
+    if (hFind = -1)
+        return [psPath]
+    aPaths := []
+    loop {
+        aPaths.Push(sVolume StrGet(oName))
+        iLength := iChars
+        if !DllCall("FindNextFileNameW", "Ptr", hFind, "UInt*", &iLength, "Ptr", oName)
+            break
+    }
+    DllCall("FindClose", "Ptr", hFind)
+    return aPaths.Length ? aPaths : [psPath]
+}
+
+; Root of the volume holding a path, without the \\?\ prefix and with a trailing backslash: "E:\",
+; a mount folder "C:\Mount\Disk\", or "\\server\share\".
+;   psPath - full path without the \\?\ prefix.
+fsVolumePath(psPath) {
+    oRoot := Buffer(2 * 32768, 0)
+    if !DllCall("GetVolumePathNameW", "Str", fsLongPath(psPath), "Ptr", oRoot, "UInt", 32768)
+        && !(StrLen(psPath) < 260 && DllCall("GetVolumePathNameW", "Str", psPath, "Ptr", oRoot, "UInt", 32768))
+        return SubStr(psPath, 2, 1) = ":" ? SubStr(psPath, 1, 3) : psPath "\"
+    sRoot := StrGet(oRoot)
+    sRoot := SubStr(sRoot, 1, 8) = "\\?\UNC\" ? "\\" SubStr(sRoot, 9) : SubStr(sRoot, 1, 4) = "\\?\" ? SubStr(sRoot, 5) : sRoot
+    return SubStr(sRoot, -1) = "\" ? sRoot : sRoot "\"
+}
+
+; The row selected in the grid (else the focused one), or "".
+foSelectedRow() {
+    iGridRow := oUi.lv.GetNext(0)
+    if !iGridRow
+        iGridRow := oUi.lv.GetNext(0, "F")
+    return iGridRow ? foRowAt(iGridRow) : ""
+}
+
+; "Hard links…" button: shows the link count of the selected archive and is enabled when it has several.
+fUpdateLinksButton() {
+    if !oUi.HasOwnProp("btnLinks")
+        return
+    oRow := foSelectedRow()
+    iLinks := IsObject(oRow) ? oRow.iLinks : 0
+    oUi.btnLinks.Text := iLinks > 1 ? fsLoc("btnLinksCount", iLinks) : fsLoc("btnLinks")
+    oUi.btnLinks.Enabled := !oApp.lBusy && iLinks > 1
+}
+
+; Lists every path of an archive's hard links (each volume of a set) in a message box.
+;   poRow - the row ("" = nothing).
+fShowHardLinks(poRow) {
+    if !IsObject(poRow)
+        return
+    fRefreshLinks(poRow)
+    fUpdateLinksButton()
+    lSet := poRow.aParts.Length > 1
+    sText := ""
+    for iPart, sPart in poRow.aParts {
+        iLinks := foLinkInfo(sPart).iLinks
+        if lSet
+            sText .= (sText = "" ? "" : "`n`n") fsLoc("linksPart", iPart, fsFileName(sPart)) "`n"
+        if (iLinks <= 1) {
+            sText .= (lSet ? "   " : "") fsLoc("linksSingle")
+            continue
+        }
+        sText .= (lSet ? "   " : "") fsLoc("linksTitle", fsFileName(sPart), iLinks)
+        aNames := faHardLinkPaths(sPart)
+        if (aNames.Length <= 1) {
+            sText .= "`n   " fsLoc("linksUnreadable")
+            continue
+        }
+        for sName in aNames
+            sText .= "`n• " sName (sName = sPart ? "   " fsLoc("linksThis") : "")
+    }
+    oMainWin.Opt("+OwnDialogs")
+    MsgBox(sText "`n`n" fsLoc("linksCopyHint"), fsLoc("appTitle"), "Iconi")
+}
+
+; Other names (hard links) of an archive's volumes, read before the original goes away.
+; Returns {aPrimary: other names of the first volume, aParts: other names of the other volumes}.
+foLinkPlan(poRow) {
+    oPlan := {aPrimary: [], aParts: []}
+    for sPart in poRow.aParts {
+        if (foLinkInfo(sPart).iLinks <= 1)
+            continue
+        for sName in faHardLinkPaths(sPart) {
+            if (sName = sPart)
+                continue
+            if (sPart = poRow.sPath)
+                oPlan.aPrimary.Push(sName)
+            else
+                oPlan.aParts.Push(sName)
+        }
+    }
+    return oPlan
+}
+
+; "All links follow" after a recompression: where each other name of the original was, a hard link of
+; the new archive takes its place (named like that name, with .7z; same name as the new archive when the
+; old names were equal) and the old name is removed. The original's data survives in the Recycle Bin or
+; the moved copy (unless it was deleted). Other volumes of a set are removed from the folders that got
+; the new archive. Returns Map(old name -> new link).
+;   psNewPath - the new archive; psOldName - the original's file name; poPlan - foLinkPlan result;
+;   paNotes - output: notes.
+foRelinkNew(psNewPath, psOldName, poPlan, paNotes) {
+    oDone := Map(), oDone.CaseSense := false
+    oFolders := Map(), oFolders.CaseSense := false
+    sNewName := fsFileName(psNewPath)
+    for sOther in poPlan.aPrimary {
+        sFolder := fsParentPath(sOther), sOtherName := fsFileName(sOther)
+        sTargetName := sOtherName = psOldName ? sNewName : fsArchiveBaseName(sOtherName) ".7z"
+        ; the old name is moved aside first (it may equal the new one), put back if the link fails
+        sAside := sOther ".repack-" A_TickCount ".old"
+        if !DllCall("MoveFileExW", "Str", fsLongPath(sOther), "Str", fsLongPath(sAside), "UInt", 0) {
+            paNotes.Push(fsLoc("noteRelinkFailed", sOther, OSError(A_LastError).Message))
+            continue
+        }
+        sTarget := fsUniquePath(sFolder "\" sTargetName)
+        if !DllCall("CreateHardLinkW", "Str", fsLongPath(sTarget), "Str", fsLongPath(psNewPath), "Ptr", 0) {
+            sError := OSError(A_LastError).Message
+            DllCall("MoveFileExW", "Str", fsLongPath(sAside), "Str", fsLongPath(sOther), "UInt", 0)
+            paNotes.Push(fsLoc("noteRelinkFailed", sOther, sError))
+            continue
+        }
+        fsDeleteTree(sAside)
+        oDone[sOther] := sTarget, oFolders[sFolder] := true
+        fDebug("  re-linked " sOther " -> " sTarget)
+    }
+    for sOther in poPlan.aParts
+        if oFolders.Has(fsParentPath(sOther))
+            fsDeleteTree(sOther)
+    if oDone.Count
+        paNotes.Push(fsLoc("noteRelinked", oDone.Count))
+    return oDone
+}
+
+; After a recompression, updates the other rows that were names of the same original: re-linked ones
+; now show the new archive (inspected again); the others get their link count refreshed.
+;   psOldId - file identity of the original; poRow - the recompressed row; poRelinked - foRelinkNew
+;   result; poOptions - run options.
+fUpdateSiblingRows(psOldId, poRow, poRelinked, poOptions) {
+    if (psOldId = "")
+        return
+    for oOther in oApp.aRows {
+        if (oOther = poRow || oOther.lRemoved || oOther.sFileId != psOldId)
+            continue
+        if poRelinked.Has(oOther.sPath) {
+            sNewPath := poRelinked[oOther.sPath]
+            oOther.sPath := sNewPath, oOther.aParts := [sNewPath], oOther.sKind := "7z", oOther.sNameSuffix := ""
+            oOther.sFolder := fsParentPath(sNewPath)
+            oInfo := foQueryFile(sNewPath)
+            oOther.iSize := oInfo.iSize, oOther.tModified := oInfo.tModifiedFiletime, oOther.iAttr := oInfo.iAttr
+            oOther.aChecksumFiles := faFolderChecksumFiles(oOther.sFolder)
+            oOther.sRepackPassword := poOptions.sNewPassword
+            fResetRow(oOther)
+            fInspectRow(oOther, {lInclFolders: poOptions.lInclFolders, lIntegrity: false, lVerifyInternal: false, lVerifyExternal: false})
+            oOther.sJob := ["stjRelinked"]
+        }
+        fRefreshLinks(oOther)
+        fUpdateGridRow(oOther)
+    }
+}
+
+; ----------------------------------------------------------------------------- hard links: independent copy (from TimestampSync)
+; Replaces one name of a multi-link file with an identical, independent copy of that same destination
+; file (not of the source): data, alternate data streams, extended attributes, permissions, attributes
+; and the three dates. The other hardlinks keep pointing to the original file, with their dates
+; untouched. Returns "" on success, "noowner" (explicit permissions copied, owner not: needs
+; administrator rights), "nosecurity" (the copy kept the folder's inherited permissions) or an error.
+;   psPathLong - full long path of the destination file.
+fsBreakHardlink(psPathLong) {
+    sCopyPath := psPathLong ".repack-" A_TickCount ".tmp"
+    if ((sError := fsBackupCopy(psPathLong, sCopyPath)) != "") {
+        DllCall("SetFileAttributesW", "Str", sCopyPath, "UInt", 0x80)
+        DllCall("DeleteFileW", "Str", sCopyPath)
+        return sError
+    }
+    sResult := fsCopySecurity(psPathLong, sCopyPath)
+    sError := fsReplaceName(sCopyPath, psPathLong)
+    if (sError != "") {
+        DllCall("SetFileAttributesW", "Str", sCopyPath, "UInt", 0x80)   ; clears read-only so it can be deleted
+        DllCall("DeleteFileW", "Str", sCopyPath)
+        return sError
+    }
+    return sResult
+}
+
+; Copies a file with BackupRead/BackupWrite (data, alternate data streams and extended attributes; the
+; permissions are copied separately by fsCopySecurity), then its attributes and its three dates.
+; Returns "" or an error message.
+;   psSourcePath - full long path of the file to copy; psCopyPath - full long path of the new file
+;   (must not exist).
+fsBackupCopy(psSourcePath, psCopyPath) {
+    ; GENERIC_READ | READ_CONTROL, BACKUP_SEMANTICS
+    hSourceHandle := DllCall("CreateFileW", "Str", psSourcePath, "UInt", 0x80000000 | 0x20000, "UInt", 7, "Ptr", 0, "UInt", 3
+        , "UInt", 0x02000000, "Ptr", 0, "Ptr")
+    if (hSourceHandle = -1)
+        return OSError(A_LastError).Message
+    ; GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, CREATE_NEW, BACKUP_SEMANTICS
+    hCopyHandle := DllCall("CreateFileW", "Str", psCopyPath, "UInt", 0x40000000 | 0x100, "UInt", 0, "Ptr", 0, "UInt", 1
+        , "UInt", 0x02000000, "Ptr", 0, "Ptr")
+    if (hCopyHandle = -1) {
+        iLastError := A_LastError
+        DllCall("CloseHandle", "Ptr", hSourceHandle)
+        return OSError(iLastError).Message
+    }
+    oChunk := Buffer(1024 * 1024), hReadContext := 0, hWriteContext := 0, sError := ""
+    loop {
+        iBytesRead := 0, iBytesWritten := 0
+        if !DllCall("BackupRead", "Ptr", hSourceHandle, "Ptr", oChunk, "UInt", oChunk.Size, "UInt*", &iBytesRead, "Int", 0, "Int", 0, "Ptr*", &hReadContext) {
+            sError := OSError(A_LastError).Message
+            break
+        }
+        if (iBytesRead = 0)
+            break
+        if !DllCall("BackupWrite", "Ptr", hCopyHandle, "Ptr", oChunk, "UInt", iBytesRead, "UInt*", &iBytesWritten, "Int", 0, "Int", 0, "Ptr*", &hWriteContext) {
+            sError := OSError(A_LastError).Message
+            break
+        }
+    }
+    ; releases the backup contexts (bAbort = TRUE)
+    DllCall("BackupRead", "Ptr", hSourceHandle, "Ptr", 0, "UInt", 0, "UInt*", &iBytesRead, "Int", 1, "Int", 0, "Ptr*", &hReadContext)
+    DllCall("BackupWrite", "Ptr", hCopyHandle, "Ptr", 0, "UInt", 0, "UInt*", &iBytesWritten, "Int", 1, "Int", 0, "Ptr*", &hWriteContext)
+    if (sError = "") {   ; same three dates as the original (set after all writes)
+        oCreated := Buffer(8), oAccessed := Buffer(8), oModified := Buffer(8)
+        if (!DllCall("GetFileTime", "Ptr", hSourceHandle, "Ptr", oCreated, "Ptr", oAccessed, "Ptr", oModified)
+            || !DllCall("SetFileTime", "Ptr", hCopyHandle, "Ptr", oCreated, "Ptr", oAccessed, "Ptr", oModified))
+            sError := OSError(A_LastError).Message
+    }
+    DllCall("CloseHandle", "Ptr", hSourceHandle), DllCall("CloseHandle", "Ptr", hCopyHandle)
+    if (sError = "") {   ; settable attributes: read-only, hidden, system, archive, temporary, offline, not indexed
+        iAttributes := DllCall("GetFileAttributesW", "Str", psSourcePath, "UInt")
+        if (iAttributes != 0xFFFFFFFF && !DllCall("SetFileAttributesW", "Str", psCopyPath, "UInt", iAttributes & 0x31A7))
+            sError := OSError(A_LastError).Message
+    }
+    return sError
+}
+
+; Copies owner, group and permissions from one file to another with SetNamedSecurityInfo, which keeps
+; the explicit ACEs and recomputes the inherited ones from the new file's folder (like Explorer does);
+; a protected DACL (inheritance off) stays protected. Returns "" (all copied), "noowner" (permissions
+; copied, owner/group not: needs administrator rights) or "nosecurity" (nothing copied: the file keeps
+; the permissions inherited from its folder).
+;   psSourcePath/psCopyPath - full long paths of the original file and of its copy.
+fsCopySecurity(psSourcePath, psCopyPath) {
+    hOwnerSid := 0, hGroupSid := 0, hDacl := 0, hDescriptor := 0
+    ; SE_FILE_OBJECT = 1; OWNER | GROUP | DACL = 0x7
+    if DllCall("advapi32\GetNamedSecurityInfoW", "Str", psSourcePath, "Int", 1, "UInt", 0x7
+        , "Ptr*", &hOwnerSid, "Ptr*", &hGroupSid, "Ptr*", &hDacl, "Ptr", 0, "Ptr*", &hDescriptor, "UInt")
+        return "nosecurity"
+    iControl := 0, iRevision := 0
+    DllCall("advapi32\GetSecurityDescriptorControl", "Ptr", hDescriptor, "UShort*", &iControl, "UInt*", &iRevision)
+    ; SE_DACL_PROTECTED (0x1000) -> PROTECTED_DACL_SECURITY_INFORMATION, else UNPROTECTED (inherits from folder)
+    iDaclMode := (iControl & 0x1000) ? 0x80000000 : 0x20000000
+    sResult := ""
+    if DllCall("advapi32\SetNamedSecurityInfoW", "Str", psCopyPath, "Int", 1, "UInt", 0x7 | iDaclMode
+        , "Ptr", hOwnerSid, "Ptr", hGroupSid, "Ptr", hDacl, "Ptr", 0, "UInt") {
+        ; owner/group usually need administrator rights: try the permissions alone
+        sResult := DllCall("advapi32\SetNamedSecurityInfoW", "Str", psCopyPath, "Int", 1, "UInt", 0x4 | iDaclMode
+            , "Ptr", 0, "Ptr", 0, "Ptr", hDacl, "Ptr", 0, "UInt") ? "nosecurity" : "noowner"
+    }
+    DllCall("LocalFree", "Ptr", hDescriptor)
+    return sResult
+}
+
+; Renames psCopyPath over psTargetPath (same folder), replacing that name only: other hardlinks of the
+; old file are not affected. A read-only target is replaced without touching its attribute when
+; Windows supports it (FileRenameInfoEx, Windows 10 1709+ on NTFS). Returns "" or an error message.
+;   psCopyPath/psTargetPath - full long paths (\\?\ form).
+fsReplaceName(psCopyPath, psTargetPath) {
+    ; DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    hCopyHandle := DllCall("CreateFileW", "Str", psCopyPath, "UInt", 0x10000 | 0x80 | 0x100000, "UInt", 7, "Ptr", 0, "UInt", 3
+        , "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if (hCopyHandle = -1)
+        return OSError(A_LastError).Message
+    sNativeTarget := "\??\" SubStr(psTargetPath, 5)   ; "\\?\C:\x" -> "\??\C:\x" (NT path for the rename)
+    iNameBytes := StrLen(sNativeTarget) * 2
+    oRenameInfo := Buffer(24 + iNameBytes + 2, 0)   ; FILE_RENAME_INFO: Flags, RootDirectory, FileNameLength, FileName
+    NumPut("UInt", 0x1 | 0x2 | 0x40, oRenameInfo, 0)   ; REPLACE_IF_EXISTS | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+    NumPut("UInt", iNameBytes, oRenameInfo, 16)
+    StrPut(sNativeTarget, oRenameInfo.Ptr + 20, "UTF-16")
+    lSucceeded := DllCall("SetFileInformationByHandle", "Ptr", hCopyHandle, "Int", 22, "Ptr", oRenameInfo, "UInt", oRenameInfo.Size)   ; FileRenameInfoEx
+    iLastError := A_LastError
+    DllCall("CloseHandle", "Ptr", hCopyHandle)
+    if (lSucceeded)
+        return ""
+    ; older Windows/file systems: plain replace, only possible when the target is not read-only
+    iTargetAttributes := DllCall("GetFileAttributesW", "Str", psTargetPath, "UInt")
+    if (iTargetAttributes != 0xFFFFFFFF && (iTargetAttributes & 0x1))
+        return fsLoc("errReadOnlyReplace") " (" OSError(iLastError).Message ")"
+    return DllCall("MoveFileExW", "Str", psCopyPath, "Str", psTargetPath, "UInt", 0x1 | 0x8) ? "" : OSError(A_LastError).Message   ; REPLACE_EXISTING | WRITE_THROUGH
+}
+
+; Free bytes for the caller on the volume of a path (-1 when unknown).
+fiFreeBytes(psPath) {
+    iFree := 0
+    sFolder := RTrim(psPath, "\")
+    while (DllCall("GetFileAttributesW", "Str", fsApiPath(sFolder), "UInt") = 0xFFFFFFFF && fsParentPath(sFolder) != sFolder)
+        sFolder := fsParentPath(sFolder)
+    sDir := fsApiPath(sFolder)
+    if (SubStr(sDir, -1) != "\")
+        sDir .= "\"
+    return DllCall("GetDiskFreeSpaceExW", "Str", sDir, "Int64*", &iFree, "Ptr", 0, "Ptr", 0) ? iFree : -1
+}
+
+; Volume root of a path ("C:\", "\\server\share\", a mount folder...), used to add up reservations.
+fsVolumeRoot(psPath) {
+    oRoot := Buffer(2 * 1024, 0)
+    sFolder := RTrim(psPath, "\")
+    while (DllCall("GetFileAttributesW", "Str", fsApiPath(sFolder), "UInt") = 0xFFFFFFFF && fsParentPath(sFolder) != sFolder)
+        sFolder := fsParentPath(sFolder)
+    if DllCall("GetVolumePathNameW", "Str", sFolder, "Ptr", oRoot, "UInt", 1024)
+        return StrLower(StrGet(oRoot))
+    return StrLower(SubStr(psPath, 1, 3))
+}
+
+; Available physical memory in bytes.
+fiAvailableMemory() {
+    oStatus := Buffer(64, 0)                      ; MEMORYSTATUSEX
+    NumPut("UInt", 64, oStatus, 0)
+    DllCall("GlobalMemoryStatusEx", "Ptr", oStatus)
+    return NumGet(oStatus, 16, "Int64")
+}
+
+; ===========================================================================
+;  CVhd — temporary virtual disks (VHDX, dynamic, NTFS) mounted in an empty folder, made with diskpart
+;  (administrator rights). The extracted files of a recompression live there, so the host drive only
+;  sees one growing file (its MFT is not filled with the extracted items).
+; ===========================================================================
+class CVhd {
+    static oDisks := Map(), iNext := 0   ; host folder -> {sFile, sMount}
+
+    ; Returns the mount folder of the virtual disk kept in psHostFolder (created on first use), or "" with
+    ; the reason in psError.
+    static fsMount(psHostFolder, &psError) {
+        psError := ""
+        if CVhd.oDisks.Has(psHostFolder)
+            return CVhd.oDisks[psHostFolder].sMount
+        if !A_IsAdmin {
+            psError := fsLoc("sbVhdNeedsAdmin")
+            return ""
+        }
+        CVhd.iNext++
+        sTag := sAppName "-" DllCall("GetCurrentProcessId") "-" CVhd.iNext
+        sFile := psHostFolder "\" sTag ".vhdx"
+        sMount := A_Temp "\" sTag "-mount"
+        if ((psError := fsCreateFolder(psHostFolder)) != "" || (psError := fsCreateFolder(sMount)) != "")
+            return ""
+        iFree := fiFreeBytes(psHostFolder)
+        iMaxMb := Min(2000000, (iFree - 1024 ** 3) // 1024 ** 2)   ; MBR partition: up to ~2 TB
+        if (iMaxMb < 1024) {
+            psError := fsLoc("errNoSpace", fsFormatBytes(Max(iFree, 0)))
+            return ""
+        }
+        sScript := 'create vdisk file="' sFile '" maximum=' iMaxMb ' type=expandable`r`n'
+            . 'select vdisk file="' sFile '"`r`nattach vdisk`r`ncreate partition primary`r`n'
+            . 'format fs=ntfs quick label=REPACKTMP`r`nassign mount="' sMount '"`r`n'
+        if !CVhd.flDiskpart(sScript, &psError) {
+            CVhd.fRemove({sFile: sFile, sMount: sMount})
+            return ""
+        }
+        oVolume := Buffer(100 * 2, 0)
+        if !DllCall("GetVolumeNameForVolumeMountPointW", "Str", sMount "\", "Ptr", oVolume, "UInt", 100) {
+            psError := fsLoc("errVhd", OSError(A_LastError).Message)
+            CVhd.fRemove({sFile: sFile, sMount: sMount})
+            return ""
+        }
+        CVhd.oDisks[psHostFolder] := {sFile: sFile, sMount: sMount}
+        return sMount
+    }
+
+    ; Runs a diskpart script (hidden, waits). Returns true on success, else false with psError.
+    static flDiskpart(psScript, &psError) {
+        psError := ""
+        sBase := A_Temp "\" sAppName "-" DllCall("GetCurrentProcessId") "-diskpart"
+        try FileDelete(sBase ".txt")
+        FileAppend(psScript, sBase ".txt", "CP0")
+        oProcess := foStartProcess(A_WinDir '\System32\diskpart.exe /s "' sBase '.txt"', "", sBase ".log")
+        if !oProcess.hProcess {
+            psError := fsLoc("errVhd", oProcess.sError)
+            return false
+        }
+        DllCall("WaitForSingleObject", "Ptr", oProcess.hProcess, "UInt", 180000)
+        iExit := fiProcessExit(oProcess)
+        sOutput := ""
+        try sOutput := FileRead(sBase ".log")
+        try FileDelete(sBase ".txt")
+        try FileDelete(sBase ".log")
+        if (iExit != 0)
+            psError := fsLoc("errVhd", fsLastLines(sOutput, 2))
+        return iExit = 0
+    }
+
+    ; Detaches a virtual disk and deletes its file and mount folder.
+    static fRemove(poDisk) {
+        sIgnored := ""
+        CVhd.flDiskpart('select vdisk file="' poDisk.sFile '"`r`ndetach vdisk`r`n', &sIgnored)
+        try FileDelete(poDisk.sFile)
+        DllCall("RemoveDirectoryW", "Str", fsLongPath(poDisk.sMount))
+    }
+
+    static fDetachAll() {
+        for sHost, oDisk in CVhd.oDisks
+            CVhd.fRemove(oDisk)
+        CVhd.oDisks := Map()
+    }
+}
+; =============================================================================
+;  Helpers shared with ChecksumSidecars 1.1.1 (copied; adapted where noted)
+; =============================================================================
+; ----------------------------------------------------------------------------- checksum file parsing
+; Reads and parses a checksum file. Returns {sError ("" = read), aEntries (foParseChecksumLine objects),
+; iInvalid (lines not understood), sNewline (`r`n or `n, as used by the file)}.
+;   psPath - full path of the checksum file.
+foParseChecksumFile(psPath) {
+    sError := ""
+    sText := fsReadTextFile(fsLongPath(psPath), &sError)
+    if (sError != "")
+        return {sError: sError, aEntries: [], iInvalid: 0, sNewline: "`r`n"}
+    return foParseChecksumText(sText, SubStr(psPath, -4) = ".sfv")
+}
+
+; Parses the text of a checksum file (adapted from ChecksumSidecars' foParseChecksumFile so the internal
+; ___checksums file can be parsed from memory). A bare hash is only accepted as the single entry.
+;   psText - file text; plSfvFirst - true for .sfv files (the SFV form is tried first).
+foParseChecksumText(psText, plSfvFirst) {
+    oResult := {sError: "", aEntries: [], iInvalid: 0, sNewline: "`r`n"}
+    if (SubStr(psText, 1, 1) = Chr(0xFEFF))
+        psText := SubStr(psText, 2)
+    oResult.sNewline := InStr(psText, "`r`n") || !InStr(psText, "`n") ? "`r`n" : "`n"
+    iBareCount := 0
+    Loop Parse psText, "`n", "`r" {
+        sTrimmed := Trim(A_LoopField)
+        if (sTrimmed = "" || InStr(";#", SubStr(sTrimmed, 1, 1)))
+            continue
+        oEntry := foParseChecksumLine(LTrim(A_LoopField), sTrimmed, plSfvFirst)
+        if !oEntry {
+            oResult.iInvalid++
+            continue
+        }
+        iBareCount += oEntry.sStyle = "bare"
+        oResult.aEntries.Push(oEntry)
+    }
+    if (iBareCount && oResult.aEntries.Length > 1) {   ; bare hashes only make sense alone
+        aNamed := []
+        for oEntry in oResult.aEntries
+            if (oEntry.sStyle != "bare")
+                aNamed.Push(oEntry)
+        oResult.aEntries := aNamed, oResult.iInvalid += iBareCount
+    }
+    return oResult
+}
+
+; Parses one checksum line and returns {sName, sHash, sTag, sStyle, sSeparator}, or "" when it is not
+; understood. Styles: "sfv" (name crc32), "bsd" (TAG (name) = hash), "gnu" (hash, separator, name; a leading
+; "\" marks escaped names; xxhsum's "XXH3_" prefix is removed and becomes the tag) and "bare" (hash only).
+;   psLine - line without leading spaces; psTrimmed - line without leading/trailing spaces;
+;   plSfvFirst - true for .sfv files (the SFV form is tried first).
+; Both lines are wrapped in Chr(1) marks (\x01 in the patterns) before RegEx: a name may start or end with a
+; character that AutoHotkey's PCRE refuses at the edges of a subject (see flRegExSafe).
+foParseChecksumLine(psLine, psTrimmed, plSfvFirst) {
+    psLine := Chr(1) psLine Chr(1), psTrimmed := Chr(1) psTrimmed Chr(1)
+    if (plSfvFirst && RegExMatch(psTrimmed, "^\x01(.+?)\s+([0-9A-Fa-f]{8})\x01$", &oMatch))
+        return {sName: oMatch[1], sHash: oMatch[2], sTag: "", sStyle: "sfv", sSeparator: " "}
+    if RegExMatch(psTrimmed, "^\x01([A-Za-z][A-Za-z0-9_/-]*) ?\((.*)\) ?= ?([0-9A-Fa-f]+)\x01$", &oMatch)
+        return flValidHexLength(StrLen(oMatch[3])) ? {sName: oMatch[2], sHash: oMatch[3], sTag: oMatch[1], sStyle: "bsd", sSeparator: ""} : ""
+    if RegExMatch(psLine, "^\x01(\\?)(XXH3_)?([0-9A-Fa-f]+)(  | \*| |\t)(.+)\x01$", &oMatch) && flValidHexLength(StrLen(oMatch[3])) {
+        sName := RTrim(oMatch[5], " `t")
+        if (oMatch[1] = "\")   ; GNU escaping: \\ -> \, \n -> new line, \r -> carriage return
+            sName := StrReplace(StrReplace(StrReplace(StrReplace(sName, "\\", Chr(1)), "\n", "`n"), "\r", "`r"), Chr(1), "\")
+        return {sName: sName, sHash: oMatch[3], sTag: oMatch[2] != "" ? "XXH3" : "", sStyle: "gnu", sSeparator: oMatch[4]}
+    }
+    if (RegExMatch(psTrimmed, "^\x01(XXH3_)?([0-9A-Fa-f]+)\x01$", &oMatch) && flValidHexLength(StrLen(oMatch[2])))
+        return {sName: "", sHash: oMatch[2], sTag: oMatch[1] != "" ? "XXH3" : "", sStyle: "bare", sSeparator: "  "}
+    if (!plSfvFirst && RegExMatch(psTrimmed, "^\x01(.+?)\s+([0-9A-Fa-f]{8})\x01$", &oMatch))
+        return {sName: oMatch[1], sHash: oMatch[2], sTag: "", sStyle: "sfv", sSeparator: " "}
+    return ""
+}
+
+; Tells whether a number of hex digits is the length of a supported digest (8, 16, 32, 40, 64 or 128).
+;   piLength - number of hex digits.
+flValidHexLength(piLength) => InStr(",8,16,32,40,64,128,", "," piLength ",") > 0
+
+; Reads a whole text file (UTF-16 LE with BOM, UTF-8 with or without BOM, else ANSI) and returns its text;
+; on failure returns "" and sets psError.
+;   psPathLong - full long path; psError - output: error message ("" on success).
+fsReadTextFile(psPathLong, &psError) {
+    psError := ""
+    hFileHandle := fhOpenForRead(psPathLong)
+    if (hFileHandle = -1) {
+        psError := OSError(A_LastError).Message
+        return ""
+    }
+    try {
+        iSize := 0
+        DllCall("GetFileSizeEx", "Ptr", hFileHandle, "Int64*", &iSize)
+        if (iSize > iMaxChecksumFileBytes) {
+            psError := fsLoc("errTooLarge", fsFormatBytes(iSize))
+            return ""
+        }
+        oData := Buffer(iSize + 2, 0)   ; two zero bytes terminate the text in any encoding
+        if (iSize && !flReadAt(hFileHandle, 0, oData, iSize)) {
+            psError := OSError(A_LastError).Message
+            return ""
+        }
+    } finally {
+        DllCall("CloseHandle", "Ptr", hFileHandle)
+    }
+    if (iSize >= 2 && NumGet(oData, 0, "UShort") = 0xFEFF)
+        return StrGet(oData.Ptr + 2, "UTF-16")
+    if (iSize >= 3 && NumGet(oData, 0, "UShort") = 0xBBEF && NumGet(oData, 2, "UChar") = 0xBF)
+        return StrGet(oData.Ptr + 3, "UTF-8")
+    ; MB_ERR_INVALID_CHARS: 0 when the bytes are not valid UTF-8 (then the ANSI code page is used)
+    lValidUtf8 := !iSize || DllCall("MultiByteToWideChar", "UInt", 65001, "UInt", 8, "Ptr", oData, "Int", iSize, "Ptr", 0, "Int", 0)
+    return StrGet(oData, lValidUtf8 ? "UTF-8" : "CP0")
+}
+
+; Creates a new text file (never replaces an existing one) holding psText in UTF-8 without BOM.
+; Returns "" or an error message.
+;   psPathLong - full long path of the new file; psText - its content.
+fsWriteNewTextFile(psPathLong, psText) {
+    iByteCount := StrPut(psText, "UTF-8") - 1
+    oData := Buffer(iByteCount + 1)
+    StrPut(psText, oData, "UTF-8")
+    ; GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL
+    hFileHandle := DllCall("CreateFileW", "Str", psPathLong, "UInt", 0x40000000, "UInt", 0, "Ptr", 0, "UInt", 1, "UInt", 0x80, "Ptr", 0, "Ptr")
+    if (hFileHandle = -1)
+        return OSError(A_LastError).Message
+    iWritten := 0
+    lSucceeded := DllCall("WriteFile", "Ptr", hFileHandle, "Ptr", oData, "UInt", iByteCount, "UInt*", &iWritten, "Ptr", 0) && iWritten = iByteCount
+    iLastError := A_LastError
+    DllCall("CloseHandle", "Ptr", hFileHandle)
+    if lSucceeded
+        return ""
+    DllCall("DeleteFileW", "Str", psPathLong)   ; no half-written sidecar
+    return OSError(iLastError).Message
+}
+
+; ----------------------------------------------------------------------------- filters
+; Parses the filter box. Returns {aInclude, aExclude}, arrays of rules {sRegex, lDirOnly, lAnchored}.
+; Plain lines include, lines starting with - or ! exclude; # and ; start comments.
+;   psText - filter box text.
+foParseFilterRules(psText) {
+    oRules := {aInclude: [], aExclude: []}
+    Loop Parse psText, "`n", "`r" {
+        sLine := Trim(A_LoopField)
+        if (sLine = "" || InStr("#;", SubStr(sLine, 1, 1)))
+            continue
+        lExclude := InStr("-!", SubStr(sLine, 1, 1)) > 0
+        if lExclude
+            sLine := Trim(SubStr(sLine, 2))
+        if (oRule := foMakeRule(sLine))
+            (lExclude ? oRules.aExclude : oRules.aInclude).Push(oRule)
+    }
+    return oRules
+}
+
+; Converts one rule text into {sRegex, sPattern, lDirOnly, lAnchored}, or "" when it is empty.
+; A trailing \ or / makes a FOLDER rule; a \ in the middle (or at the start) anchors it to the searched folder,
+; otherwise it matches names at any level.
+;   psPattern - rule text without the -/! prefix, e.g. "*.mkv", "\2024\", "docs\*.iso".
+foMakeRule(psPattern) {
+    sPattern := StrReplace(psPattern, "/", "\")
+    lDirOnly := SubStr(sPattern, -1) = "\"
+    sPattern := RTrim(sPattern, "\")
+    lAnchored := InStr(sPattern, "\") > 0
+    sPattern := LTrim(sPattern, "\")
+    return sPattern = "" ? "" : {sRegex: "i)^" fsPatternToRegex(sPattern) "$", sPattern: sPattern, lDirOnly: lDirOnly, lAnchored: lAnchored}
+}
+
+; Converts a wildcard pattern (*, ?, **) into an equivalent regular expression (without anchors).
+;   psPattern - rule text without leading/trailing backslashes, e.g. "docs\*.iso".
+fsPatternToRegex(psPattern) {
+    sRegex := "", iPosition := 1, iLength := StrLen(psPattern)
+    while (iPosition <= iLength) {
+        sCharacter := SubStr(psPattern, iPosition, 1)
+        if (sCharacter = "*") {
+            if (SubStr(psPattern, iPosition + 1, 1) = "*") {
+                if (SubStr(psPattern, iPosition + 2, 1) = "\")
+                    sRegex .= "(?:.*\\)?", iPosition += 3   ; **\ = zero or more folders
+                else
+                    sRegex .= ".*", iPosition += 2
+                continue
+            }
+            sRegex .= "[^\\]*"
+        } else if (sCharacter = "?")
+            sRegex .= "[^\\]"
+        else if InStr("\.^$+()[]{}|", sCharacter)
+            sRegex .= "\" sCharacter
+        else
+            sRegex .= sCharacter
+        iPosition++
+    }
+    return sRegex
+}
+
+; Tells whether a rule matches a file path: file rules test the name (or the whole relative path when
+; anchored); folder rules test every folder the file is in (its name, or its relative path when anchored).
+;   poRule - foMakeRule output; psRelPath - file path relative to the searched folder (or full path when outside).
+flRuleMatches(poRule, psRelPath) {
+    if (psRelPath = "")
+        return false
+    aParts := StrSplit(psRelPath, "\")
+    if !poRule.lDirOnly
+        return flRuleTest(poRule, poRule.lAnchored ? psRelPath : aParts[aParts.Length])
+    sPrefix := ""
+    Loop aParts.Length - 1 {
+        sPrefix .= (A_Index > 1 ? "\" : "") aParts[A_Index]
+        if flRuleTest(poRule, poRule.lAnchored ? sPrefix : aParts[A_Index])
+            return true
+    }
+    return false
+}
+
+; Tells whether a name or relative path matches one rule. Uses the rule's RegEx; when PCRE refuses the
+; subject (see flRegExSafe), falls back to flWildcardMatch, which gives the same answer without PCRE.
+;   poRule - foMakeRule output; psSubject - name or relative path.
+flRuleTest(poRule, psSubject) {
+    if flRegExSafe(psSubject)
+        try return RegExMatch(psSubject, poRule.sRegex) > 0
+    return flWildcardMatch(psSubject, poRule.sPattern, 1, 1)
+}
+
+; Built-in wildcard matcher, equivalent to fsPatternToRegex: * = any text without "\", ? = one
+; character other than "\", **\ = zero or more folders, ** = any text; the whole subject must match;
+; letters compare case-insensitively.
+;   psText - subject; psPattern - rule text; piText/piPattern - 1-based positions (recursion).
+flWildcardMatch(psText, psPattern, piText, piPattern) {
+    iTextLength := StrLen(psText), iPatternLength := StrLen(psPattern)
+    while (piPattern <= iPatternLength) {
+        sCharacter := SubStr(psPattern, piPattern, 1)
+        if (sCharacter = "*") {
+            if (SubStr(psPattern, piPattern + 1, 1) = "*") {
+                if (SubStr(psPattern, piPattern + 2, 1) = "\") {   ; **\ = zero or more folders
+                    if flWildcardMatch(psText, psPattern, piText, piPattern + 3)
+                        return true
+                    iSlash := piText
+                    while (iSlash := InStr(psText, "\", , iSlash)) {
+                        if flWildcardMatch(psText, psPattern, iSlash + 1, piPattern + 3)
+                            return true
+                        iSlash++
+                    }
+                    return false
+                }
+                Loop iTextLength - piText + 2   ; ** = any text, "\" included
+                    if flWildcardMatch(psText, psPattern, piText + A_Index - 1, piPattern + 2)
+                        return true
+                return false
+            }
+            iNext := piText   ; * = any text without "\"
+            loop {
+                if flWildcardMatch(psText, psPattern, iNext, piPattern + 1)
+                    return true
+                if (iNext > iTextLength || SubStr(psText, iNext, 1) = "\")
+                    return false
+                iNext++
+            }
+        }
+        if (piText > iTextLength)
+            return false
+        sTextCharacter := SubStr(psText, piText, 1)
+        if (sCharacter = "?" ? sTextCharacter = "\" : StrCompare(sTextCharacter, sCharacter, "Locale") != 0)
+            return false
+        piText++, piPattern++
+    }
+    return piText > iTextLength
+}
+
+; Tells whether a folder found while searching matches a folder exclusion (it is then not entered).
+;   psRelPath - folder path relative to the root; psName - folder name; poRules - foParseFilterRules output.
+flFolderExcluded(psRelPath, psName, poRules) {
+    for oRule in poRules.aExclude
+        if (oRule.lDirOnly && flRuleTest(oRule, oRule.lAnchored ? psRelPath : psName))
+            return true
+    return false
+}
+
+; ----------------------------------------------------------------------------- size filter
+; Parses a size field: a plain byte count or a number with a multiple suffix (k, m, g, t, p, any case;
+; forms like "KiB" or "MB" are accepted too). The number is read first with the separators of the selected
+; number format (thousands groups of exactly 3 digits); otherwise, without thousands separators, with ","
+; or "." as the decimal mark. The multiples follow the "Size units" selector (binary 1024 or SI 1000).
+; Returns {lOk, lEmpty, fNumber (the typed number), iUnit (0 = bytes, 1 = k ... 5 = P), iBytes}.
+;   psText - field text.
+foParseSize(psText) {
+    psText := Trim(psText)
+    if (psText = "")
+        return {lOk: true, lEmpty: true, fNumber: 0, iUnit: 0, iBytes: -1}
+    lUseUS := oApp.sNumberStyle = "us"
+    sThousandsRegex := lUseUS ? "," : "\.", sDecimalRegex := lUseUS ? "\." : ","
+    ; group 1: grouped number in the selected format; group 2: plain number; group 3: multiple
+    if !flRegExSafe(psText) || !RegExMatch(psText, "i)^(?:(\d{1,3}(?:" sThousandsRegex "\d{3})+(?:" sDecimalRegex "\d+)?)|(\d+(?:[.,]\d+)?|[.,]\d+))"
+        . "\s*(?:([kmgtp])i?b?|b?)$", &oMatch)
+        return {lOk: false, lEmpty: false, fNumber: 0, iUnit: 0, iBytes: -1}
+    if (oMatch[1] != "")
+        sNumber := StrReplace(StrReplace(oMatch[1], lUseUS ? "," : "."), ",", ".")   ; drops the thousands separators
+    else
+        sNumber := StrReplace(oMatch[2], ",", ".")
+    fNumber := Number(sNumber)
+    iUnit := oMatch[3] = "" ? 0 : InStr("kmgtp", oMatch[3])
+    iBase := oApp.sUnitStyle = "si" ? 1000 : 1024
+    fByteCount := fNumber * (iBase ** iUnit)
+    iBytes := fByteCount >= 9.2e18 ? 0x7FFFFFFFFFFFFFFF : Round(fByteCount)   ; beyond any real file size
+    return {lOk: true, lEmpty: false, fNumber: fNumber, iUnit: iUnit, iBytes: iBytes}
+}
+
+; Returns a size-field text for a number and a multiple, in the selected number format (foParseSize reads
+; it back), with no trailing zeros and the multiple in lowercase, e.g. "1.331,2m", "1,5g", "256".
+;   pfNumber - value in the multiple; piUnit - 0 = bytes, 1 = k, 2 = m, 3 = g, 4 = t, 5 = p;
+;   plGrouped - true to include thousands separators (field without focus), false while it is edited.
+fsSizeFieldText(pfNumber, piUnit, plGrouped := true) {
+    sPlain := RTrim(RTrim(Format("{:.10f}", pfNumber), "0"), ".")   ; keeps any typed decimals
+    iPointPosition := InStr(sPlain, ".")
+    iDecimals := iPointPosition ? StrLen(sPlain) - iPointPosition : 0
+    aSuffixes := ["", "k", "m", "g", "t", "p"]
+    sNumber := fsFormatNumber(pfNumber, iDecimals)
+    if !plGrouped   ; only the decimal mark: removes the thousands separators
+        sNumber := oApp.sNumberStyle = "us" ? StrReplace(sNumber, ",") : StrReplace(sNumber, ".")
+    return sNumber aSuffixes[piUnit + 1]
+}
+
+; Size field "Focus"/"LoseFocus" events: removes the thousands separators while the field is edited and
+; puts them back (with the multiple normalized to lowercase) when it loses the focus; an empty or invalid
+; text is left as typed. On focus the whole text is selected.
+;   poSizeEdit - edMinSize or edMaxSize; plFocused - true on "Focus", false on "LoseFocus".
+fOnSizeFieldFocus(poSizeEdit, plFocused, *) {   ; * = the event's own parameters (bound handler)
+    oParsed := foParseSize(poSizeEdit.Value)
+    if (!oParsed.lOk || oParsed.lEmpty)
+        return
+    sNewText := fsSizeFieldText(oParsed.fNumber, oParsed.iUnit, !plFocused)
+    if (sNewText != poSizeEdit.Value)
+        poSizeEdit.Value := sNewText
+    if (plFocused)
+        SendMessage(0xB1, 0, -1, poSizeEdit)   ; EM_SETSEL: selects all
+}
+
+; "▲"/"▼" buttons of a size field: moves the value one multiple up (bytes → k → m → g → t → p) or down,
+; keeping exactly the same size. It only acts when the new number is an exact whole number, tenth or
+; quarter (whole bytes when going down to bytes), with no rounding; otherwise nothing happens.
+;   poSizeEdit - edMinSize or edMaxSize; piDirection - +1 (▲, larger multiple) or -1 (▼, smaller multiple).
+fStepSizeField(poSizeEdit, piDirection) {
+    oParsed := foParseSize(poSizeEdit.Value)
+    if (!oParsed.lOk || oParsed.lEmpty)
+        return
+    iNewUnit := oParsed.iUnit + piDirection
+    if (iNewUnit < 0 || iNewUnit > 5)
+        return
+    ; works in hundredths (integers) so the tests are exact
+    iHundredths := Round(oParsed.fNumber * 100)
+    if (Abs(oParsed.fNumber * 100 - iHundredths) > 1e-6)
+        return
+    iBase := oApp.sUnitStyle = "si" ? 1000 : 1024
+    if (piDirection > 0) {
+        if Mod(iHundredths, iBase)   ; the larger multiple would need more than 2 decimals
+            return
+        iNewHundredths := iHundredths // iBase
+    } else {
+        iNewHundredths := iHundredths * iBase
+        if (iNewUnit = 0 && Mod(iNewHundredths, 100))   ; bytes must be whole
+            return
+    }
+    if (Mod(iNewHundredths, 10) && Mod(iNewHundredths, 25))   ; neither a tenth nor a quarter
+        return
+    poSizeEdit.Value := fsSizeFieldText(iNewHundredths / 100, iNewUnit)
+    fUpdateButtonStates()
+}
+
+; Size "⇄" button: moves the value of the only filled sidecar size field to the other one.
+fSwapSizeFields(*) {
+    sMinText := oUi.edMinSize.Value
+    oUi.edMinSize.Value := oUi.edMaxSize.Value
+    oUi.edMaxSize.Value := sMinText
+    fUpdateButtonStates()
+}
+
+; ----------------------------------------------------------------------------- hashing
+; Hash progress in the status bar.
+fVerifyProgress(psLabel, pfFilePercent) => fShowProgress(psLabel " — " fsFormatNumber(pfFilePercent) " %")
+
+; Computes one or more hashes of a file in a single read and returns them in lowercase hex, as an array in
+; the order of paAlgorithms, or "" with the reason in psError ("canceled", "unsupported" or a system message).
+;   psPath - full path; paAlgorithms - keys of oAlgorithms; psLabel - progress text; psError - output.
+faHashFile(psPath, paAlgorithms, psLabel, &psError) {
+    psError := ""
+    hFileHandle := fhOpenForRead(fsLongPath(psPath))
+    if (hFileHandle = -1) {
+        psError := OSError(A_LastError).Message
+        return ""
+    }
+    try {
+        iSize := 0
+        DllCall("GetFileSizeEx", "Ptr", hFileHandle, "Int64*", &iSize)
+        aAlgorithmObjects := []
+        for sAlgorithm in paAlgorithms
+            aAlgorithmObjects.Push(oAlgorithms[sAlgorithm])
+        return faHashHandle(hFileHandle, aAlgorithmObjects, psLabel, iSize, &psError)
+    } finally {
+        DllCall("CloseHandle", "Ptr", hFileHandle)
+    }
+}
+
+; Hashes a whole open file with one or more algorithms at once (each block read is fed to every hasher),
+; with progress and cancel support; returns the array of hex digests or "" with the reason in psError.
+;   phFileHandle - handle from fhOpenForRead; paAlgorithmObjects - oAlgorithms entries; psLabel - progress
+;   text; piTotalBytes - file size (for the percentage); psError - output: "canceled", "unsupported" or a message.
+faHashHandle(phFileHandle, paAlgorithmObjects, psLabel, piTotalBytes, &psError) {
+    static oChunk := Buffer(1024 * 1024)
+    aHashers := []
+    try {
+        for oAlgorithm in paAlgorithmObjects {
+            if !(oHasher := foHasherStart(oAlgorithm)) {
+                psError := "unsupported"
+                return ""
+            }
+            aHashers.Push(oHasher)
+        }
+        iBytesDone := 0
+        loop {
+            if (oApp.lCancel) {
+                psError := "canceled"
+                return ""
+            }
+            iBytesRead := 0
+            if !DllCall("ReadFile", "Ptr", phFileHandle, "Ptr", oChunk, "UInt", oChunk.Size, "UInt*", &iBytesRead, "Ptr", 0) {
+                psError := OSError(A_LastError).Message
+                return ""
+            }
+            if (iBytesRead = 0)
+                break
+            for oHasher in aHashers
+                if !flHasherUpdate(oHasher, oChunk, iBytesRead)
+                    return ""
+            iBytesDone += iBytesRead
+            fVerifyProgress(psLabel, piTotalBytes ? iBytesDone * 100 / piTotalBytes : 100)
+        }
+        aDigests := []
+        for oHasher in aHashers {
+            if ((sDigest := fsHasherFinish(oHasher)) = "")
+                return ""
+            aDigests.Push(sDigest)
+        }
+        return aDigests
+    } finally {
+        for oHasher in aHashers
+            if (oHasher.hHashObject)
+                DllCall("bcrypt\BCryptDestroyHash", "Ptr", oHasher.hHashObject)
+    }
+}
+
+; Starts a hash computation and returns the hasher object {sEngine, hHashObject, iCrc, oState, iUpdateOp,
+; iFinalOp, iDigestBytes}, or "" when the algorithm is not available on this computer.
+;   poAlgorithm - oAlgorithms entry.
+foHasherStart(poAlgorithm) {
+    static oProviders := Map()
+    oHasher := {sEngine: poAlgorithm.sEngine, hHashObject: 0, iCrc: 0, oState: "", iUpdateOp: 0, iFinalOp: 0, iDigestBytes: 0}
+    if (poAlgorithm.sEngine = "crc32")
+        return oHasher
+    if (poAlgorithm.sEngine = "cng") {
+        if !oProviders.Has(poAlgorithm.sCngId) {
+            hProviderHandle := 0
+            if DllCall("bcrypt\BCryptOpenAlgorithmProvider", "Ptr*", &hProviderHandle, "Str", poAlgorithm.sCngId, "Ptr", 0, "UInt", 0, "UInt")
+                return ""
+            oProviders[poAlgorithm.sCngId] := hProviderHandle
+        }
+        hHashObject := 0
+        if DllCall("bcrypt\BCryptCreateHash", "Ptr", oProviders[poAlgorithm.sCngId], "Ptr*", &hHashObject, "Ptr", 0, "UInt", 0, "Ptr", 0, "UInt", 0, "UInt", 0, "UInt")
+            return ""
+        oHasher.hHashObject := hHashObject, oHasher.iDigestBytes := poAlgorithm.iHexLength // 2
+        return oHasher
+    }
+    hCodeAddress := fhHashCode()
+    if !hCodeAddress
+        return ""
+    oHasher.oState := Buffer(DllCall(hCodeAddress, "Int", 10, "Ptr", 0, "Ptr", 0, "Int64", 0, "Int64"), 0)
+    iInitOp := poAlgorithm.iCodeOp
+    oHasher.iUpdateOp := iInitOp + 1
+    oHasher.iFinalOp := poAlgorithm.sExtension = "xxh128" ? iInitOp + 3 : iInitOp + 2
+    oHasher.iDigestBytes := poAlgorithm.iHexLength // 2
+    DllCall(hCodeAddress, "Int", iInitOp, "Ptr", oHasher.oState, "Ptr", 0, "Int64", poAlgorithm.iRate, "Int64")
+    return oHasher
+}
+
+; Feeds a block of data to a hasher; returns false on a CNG failure.
+;   poHasher - foHasherStart output; poData - Buffer; piByteCount - bytes to hash from its start.
+flHasherUpdate(poHasher, poData, piByteCount) {
+    if (poHasher.sEngine = "crc32") {
+        poHasher.iCrc := DllCall("ntdll\RtlComputeCrc32", "UInt", poHasher.iCrc, "Ptr", poData, "Int", piByteCount, "UInt")
+        return true
+    }
+    if (poHasher.sEngine = "cng")
+        return !DllCall("bcrypt\BCryptHashData", "Ptr", poHasher.hHashObject, "Ptr", poData, "UInt", piByteCount, "UInt", 0, "UInt")
+    DllCall(fhHashCode(), "Int", poHasher.iUpdateOp, "Ptr", poHasher.oState, "Ptr", poData, "Int64", piByteCount, "Int64")
+    return true
+}
+
+; Finishes a hasher and returns the digest in lowercase hex ("" on a CNG failure).
+;   poHasher - foHasherStart output.
+fsHasherFinish(poHasher) {
+    if (poHasher.sEngine = "crc32")
+        return Format("{:08x}", poHasher.iCrc)
+    oDigest := Buffer(poHasher.iDigestBytes, 0)
+    if (poHasher.sEngine = "cng") {
+        if DllCall("bcrypt\BCryptFinishHash", "Ptr", poHasher.hHashObject, "Ptr", oDigest, "UInt", oDigest.Size, "UInt", 0, "UInt")
+            return ""
+    } else
+        DllCall(fhHashCode(), "Int", poHasher.iFinalOp, "Ptr", poHasher.oState, "Ptr", oDigest, "Int64", 0, "Int64")
+    sHexDigest := ""
+    loop oDigest.Size
+        sHexDigest .= Format("{:02x}", NumGet(oDigest, A_Index - 1, "UChar"))
+    return sHexDigest
+}
+
+; Releases a hasher's CNG object (embedded-code and CRC hashers hold no handle).
+fHasherFree(poHasher) {
+    if (poHasher.hHashObject)
+        DllCall("bcrypt\BCryptDestroyHash", "Ptr", poHasher.hHashObject), poHasher.hHashObject := 0
+}
+
+; Returns the address of the embedded hash code (BLAKE3, XXH3-64/128, SHA3-256/512), loading it into
+; executable memory on first use; 0 when that fails. Built from src\hashcore.c (see src\build.sh); entry
+; point at offset 0: long long entry(int op, void *state, void *data, unsigned long long len).
+fhHashCode() {
+    static hCodeAddress := -1
+    if (hCodeAddress != -1)
+        return hCodeAddress
+    hCodeAddress := 0
+    sBase64 := fsHashCodeBase64()
+    iByteCount := 0
+    if !DllCall("crypt32\CryptStringToBinaryW", "Str", sBase64, "UInt", 0, "UInt", 1, "Ptr", 0, "UInt*", &iByteCount, "Ptr", 0, "Ptr", 0)
+        return 0
+    ; MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE; made executable (and read-only) after the copy
+    hMemory := DllCall("VirtualAlloc", "Ptr", 0, "UPtr", iByteCount, "UInt", 0x3000, "UInt", 0x04, "Ptr")
+    if !hMemory
+        return 0
+    iOldProtection := 0
+    if (!DllCall("crypt32\CryptStringToBinaryW", "Str", sBase64, "UInt", 0, "UInt", 1, "Ptr", hMemory, "UInt*", &iByteCount, "Ptr", 0, "Ptr", 0)
+        || !DllCall("VirtualProtect", "Ptr", hMemory, "UPtr", iByteCount, "UInt", 0x20, "UInt*", &iOldProtection)) {   ; PAGE_EXECUTE_READ
+        DllCall("VirtualFree", "Ptr", hMemory, "UPtr", 0, "UInt", 0x8000)
+        return 0
+    }
+    DllCall("FlushInstructionCache", "Ptr", DllCall("GetCurrentProcess", "Ptr"), "Ptr", hMemory, "UPtr", iByteCount)
+    hCodeAddress := hMemory
+    return hCodeAddress
+}
+
+; Returns the embedded hash code as Base64 text (hashcore.bin, built by src\build.sh; SHA-256 of the binary:
+; 84fe3af4e6047768c5a9eeae6186847d3156a1dacdaa95da66100f5c4124a96a).
+fsHashCodeBase64() {
+    sBase64 := ""
+    sBase64 .= "g/kKD4fJFQAAQVeJyUFWQVVNicVMjQUFPgAAQVRVV1ZTSInTSIHseAEAAEljFIgPKbQk0AAAAEwBwg8pvCTgAAAARA8phCTwAAAARA8pjCQAAQAARA8plCQQ"
+    sBase64 .= "AQAARA8pnCQgAQAARA8ppCQwAQAARA8prCRAAQAARA8ptCRQAQAARA8pvCRgAQAA/+IPH0AASMeDwAAAAAAAAABmRQ/vwESJi8gAAADHg8wAAAAAAAAARA8R"
+    sBase64 .= "A0QPEUMQRA8RQyBEDxFDMEQPEUNARA8RQ1BEDxFDYEQPEUNwRA8Rg4AAAABEDxGDkAAAAEQPEYOgAAAARA8Rg7AAAAC4AQAAAA8otCTQAAAADyi8JOAAAABE"
+    sBase64 .= "DyiEJPAAAABEDyiMJAABAABEDyiUJBABAABEDyicJCABAABEDyikJDABAABEDyisJEABAABEDyi0JFABAABEDyi8JGABAABIgcR4AQAAW15fXUFcQV1BXkFf"
+    sBase64 .= "ww8fgAAAAAC4OAcAAOuGZg8fhAAAAAAAZkQPbx23PgAAZkUP7+1mRA9vJbk+AADHQ3AAAAAASMdDIAAAAABIx0NoAAAAAEQPERtEDxFjEEQPEWsoRA8RazhE"
+    sBase64 .= "DxFrSEQPEWtY6Sj///9MicpMie5Iid/o8h8AAOkV////Dx9EAACLa2xFMcnzD28r8w9vSxDzD29jKIXt8w9vUzhEi3NwDylsJDBBD5TBi0toSItTIA8pTCRA"
+    sBase64 .= "8w9vc0jzD297WEWJyA8pZCRQQYPIAg8pVCRgDyl0JHAPKbwkgAAAAEWF9g+OVBMAAESJ8EyNfCRQTI1kJDBmD28t3j0AAEjB4AVmD28l4j0AAEiNLANIjUQD"
+    sBase64 .= "4EGNXv9IicdJietIweMFTI20JJAAAABIKd9JKftBg+MgD4TTCwAASIk8JE2J8UyJ50yJ/ujRGQAA8w9vRVRIizwkMdLzD29dZEiD7SAPKWwkMGYPb4wkkAAA"
+    sBase64 .= "AA8pRCRQuUAAAABBuAQAAABmD2+UJKAAAAAPKVwkYA8pTCRwDymUJIAAAAAPKWQkQEg57w+FZgsAAEG4DAAAAE2J8UyJ/kyJ5+hiGQAA8w9+hCSQAAAA8w9+"
+    sBase64 .= "rCSYAAAA8w9+lCSgAAAA8w9+pCSoAAAA8w9+PWY9AABmD2/YZg9h3WYPb/JmD3DLTmYPb9hmD2H0Zg9h3WYPcPZOZkQPb8dmD2HZZg9vymYPYcxmD2HOZg9v"
+    sBase64 .= "92ZED9vBZg9x0QhmD9vzZg9x0whmD9vPZkEPZ/BmD9vfZg9w9ghmD2fZZg9vyGYPctEQZg9y0BhmRA9wwwhmD2/dZg9y1RhmRA9vyWYPctMQZkQPYctmD2HL"
+    sBase64 .= "Zg9v2mYPctMQZg9y0hhmRQ9wyU5mQQ9hyWZED2/MZkQPb9NmQQ9y0RBmD3LUGGYP289mRQ9h0WZBD2HZZkUPcNJOZkEPYdpmD9vfZg9ny2YPb9hmD2HFZg9h"
+    sBase64 .= "3WYPb+pmD2HUZg9h7GZED3DLTmYPcMkIZkQPcNVOZkEPYcFmD2/mZkEPYdJmD9vHZg9g8WYP29dmQQ9v+GYPYOFmD2fCZg9w1k5mD2/MZg9wwAhmRA9vymZE"
+    sBase64 .= "D2DAZg9g+GZFD3DATmYPYOdmD2DPZkEPYNBmD3DcTmZFD2DIZkEP1k0AZg9w6k5mQQ/WXQhmRQ/WTRBmQQ/WbRjpIPz//w8fhAAAAAAAZg9vHYg7AABmRA9v"
+    sBase64 .= "LY87AABIx0NAAAAAAGZED281jjsAAEjHQ0gAAAAAZkQPbz2NOwAADxEbRA8RaxBEDxFzIEQPEXsw6c77//9mDx9EAABMAUtATYXJD4S7+///i0tITI2zkAAA"
+    sBase64 .= "AL2xeTee8w9+HWQ7AACB+QAEAAAPhGABAAC4AAQAAEGJzynIS40MPkw5yEkPR8FMjVD/SYP6Bg+GDQMAAEmBx5AAAABNjWUBTo0EO02Jw00p40Ux5EmD+w4P"
+    sBase64 .= "h6sJAABIicKD4gcPhIsAAABIg/oBdHJIg/oCdF5Ig/oDdEpIg/oEdDZIg/oFdCJIg/oGdA5BD7Z1AEG8AQAAAECIMUcPtkQlAEaIBCFJg8QBRw+2XCUARogc"
+    sBase64 .= "IUmDxAFDD7Z8JQBCiDwhSYPEAUcPtnwlAEaIPCFJg8QBRw+2VCUARogUIUmDxAFDD7ZUJQBCiBQhSYPEAUw54HRkQw+2dCUAQog0IUcPtkQlAUaIRCEBRw+2"
+    sBase64 .= "XCUCRohcIQJDD7Z8JQNCiHwhA0cPtnwlBEaIfCEERw+2VCUFRohUIQVDD7ZUJQZCiFQhBkMPtnQlB0KIdCEHSYPECEw54HWgDx9AAItLSEkBxQHBiUtISSnB"
+    sBase64 .= "D4RE+v//gfkABAAAD4Wg/v//TImMJNgBAABMjSWROAAATI27kAQAAEyJrCTQAQAATYn1Dx+AAAAAAEyJ4kyJ7kiJ30mDxUDoRiEAAEmDxAhNOe915UyLA0iL"
+    sBase64 .= "cwhIv+rFrIM00+vDSbrFgaD/+hNj60iLQxBMi2MYSb8XDd1Rt/DaSWYP1ltITInCSYnzTIuMJNgBAADzRA9vi1AEAABIweovScHrL0iJwfNED2+TYAQAAEkx"
+    sBase64 .= "0Ewx3kjB6S9EDxFLUEkx+Ewx1kiLeyBIMchMD6/FTDH4TItTKEyLezBID6/1TIusJNABAABEDxFTYEi60xZVJinUaJ5JuysWvlh9R6H8SA+vxUi5j/i40XrQ"
+    sBase64 .= "Mc7zRA9vm3AEAADzRA9vo4AEAABMiQNNieBIiXMISIn+ScHoL0jB7i9NMcRIiUMQTInQSDH3STHUSItTOEjB6C9MMd9MD6/lSTHCuAAEAABID6/9STHKRA8R"
+    sBase64 .= "W3BJuEXLOo+VFgQoTA+v1UQPEaOAAAAATInxSL6v1/vKu0tAfkyJYxhNifxIiXsgSInXScHsL0jB7y9NMedMiVMoSDH6TTHHSDHyTA+v/UgPr9VJOcFJD0bB"
+    sBase64 .= "TIl7MEUx/0yNUP9IiVM4SYP6Bg+H+vz//w8fgAAAAABFMeTpDf3//w8fhAAAAAAASI20JJAAAABIid/oACEAAEiLhCSQAAAASA/ISYlFAOk0+P//Dx9AAEiJ"
+    sBase64 .= "30iNtCSQAAAA6NggAABIi4QkmAAAAEiLnCSgAAAAD7bID7bUSYnGSYnASMHhCEnB7hBJicRIicVICdFFD7b+ScHoGA+200jB4QhFD7bAScHsIEiJ30wJ+UUP"
+    sBase64 .= "tuRIwe0oSYnDSMHhCEAPtu1IweIISIneTAnBSMHvEEmJ2kmJ2UjB4QhAD7b/ScHrMEjB7hhMCeFMiRwkSYnbSMHhCEAPtvZJwesgRA+2NCRJweooSAnpD7bv"
+    sBase64 .= "RQ+220jB4QhICepFD7bSScHpMEjB4ghMCfFFD7bJSAn6SMHiCEgJ8kjB4ghMCdpIweIITAnSSA+kwQhIweIISIkMJEwJykgPpNoISIlUJAhmD28EJEEPEUUA"
+    sBase64 .= "6Rv3//8PHwCLq8gAAABJie9NhckPhM0LAABEi7PMAAAARIn399+D5wMPhFkDAABEifFFD7ZVAEWJ80GDxgGD4QdBwesDSYPFAcHhA0nT4k4xFNtEibPMAAAA"
+    sBase64 .= "QTnuD4QVBwAASYPpAQ+EhQAAAIP/AQ+EEgMAAIP/AnQ6RInxRQ+2RQBFifRBg8YBg+EHQcHsA0mDxQHB4QNJ0+BOMQTjRImzzAAAAEE57g+EyQYAAEmD6QF0"
+    sBase64 .= "PUSJ8UEPtkUARInyQYPGAYPhB8HqA0mDxQHB4QNI0+BIMQTTRImzzAAAAEU5/g+EkAYAAEmD6QEPhZYCAABFMclIhe0PhK8GAADpHfb//w8fRAAAi4PIAAAA"
+    sBase64 .= "i4vMAAAAvcgAAABBuQYAAABBuoAAAAApxYnOg+gBg+EHweEDiceD4AfB7gNJ0+HB7wONDMUAAAAATDEM80nT4kwxFPvR7UiJ3+isCgAAhe0PhLz1//9BietF"
+    sBase64 .= "MfaD5QcPhP8AAABIg/0BD4TMAAAASIP9Ag+EowAAAEiD/QN0fkiD/QR0WUiD/QV0NEiD/QZ0Dk6LJPNBvgEAAABFiGUARYn3RInxQcHvA4PhB06LBPvB4QNJ"
+    sBase64 .= "0+hHiEQ1AEmDxgFEifJEifHB6gOD4QdIiwTTweEDSNPoQ4hENQBJg8YBRIn2RInxwe4Dg+EHTIsM88HhA0nT6UeITDUASYPGAUSJ90SJ8cHvA4PhB0yLFPvB"
+    sBase64 .= "4QNJ0+pHiFQ1AEmDxgFEifVEifHB7QOD4QdMiyTrweEDSdPsR4hkNQBJg8YBRYn3RInxQcHvA4PhB06LBPvB4QNJ0+hHiEQ1AEmDxgFNOfMPhK70//9EifJJ"
+    sBase64 .= "jXYBTY1WAkSJ8cHqA4PhB0GJ8YPmB0iLBNPB4QNBwekDRInVwe0DTY1+A0GD4gdI0+iNDPUAAAAARYn4QYPnB0OIRDUASos8y0HB6ANJjUYEicaD4AdI0+9C"
+    sBase64 .= "jQzVAAAAAMHuA0OIfDUBTIsk60mNfgVBifqD5wdJ0+xCjQz9AAAAAEHB6gNHiGQ1AkqLFMNNjWYGRYnnQYPkB0jT6o0MxQAAAABBwe8DQ4hUNQNMiwzzSY1W"
+    sBase64 .= "B4nQg+IHSdPpjQz9AAAAAMHoA0eITDUESoss00jT7UKNDOUAAAAAQ4hsNQVOiwT7SdPojQzVAAAAAEeIRDUGSIs0w0jT7kOIdDUHSYPGCE058w+F8P7//+mZ"
+    sBase64 .= "8///kEWF9g+EEwQAAESJ8UUPtl0ARIn2SY19AYPhB8HuA0mJ/cHhA0nT40GNTgFMMRzziYvMAAAARDn5D4SyAwAATY1R/02J0U2F0g+EHP3//0UPtkUAQYnM"
+    sBase64 .= "g+EHQY1WAkHB7APB4QNJg8UBSdPgTjEE44mTzAAAAEQ5+g+EcgMAAEmD6QEPhOL8//8PtncBidCD4gdFjWYDwegDjQzVAAAAAEyNbwJI0+ZIMTTDRImjzAAA"
+    sBase64 .= "AEU5/A+ENgMAAE2J0UmD6QIPhKP8//9FieNMjW8DQYPkBw+2fwJBwesDQo0M5QAAAABBg8YESNPnSjE820SJs8wAAABFOf4PhPMCAABNidFJg+kDD4X2/v//"
+    sBase64 .= "6Vv8//+QTImsJNABAABIiftNifFMif5MiedIg+1A6PMNAABBuAQAAAAx0k2J8fMPb7WUAAAATIn+8w9vvaQAAAC5QAAAAGYPb4QkkAAAAEyJ5w8pbCQwZg9v"
+    sBase64 .= "nCSgAAAADyl0JFAPKXwkYA8pRCRwDymcJIAAAAAPKWQkQOiVDQAA8w9vjYQAAADzD29VdDHSDylsJDC5QAAAAEG4BAAAAGYPb7QkkAAAAGYPb7wkoAAAAA8p"
+    sBase64 .= "VCRQDylMJGAPKXQkcA8pvCSAAAAADylkJEBIOesPhTr///9Mi6wk0AEAAOm88///ZpBJg/oOD4Y9BgAASInGSIPm8EiNfvBIwe8ESIPHAYPnBw+EjQAAAEiD"
+    sBase64 .= "/wF0ckiD/wJ0XEiD/wN0RkiD/wR0MEiD/wV0GkiD/wYPheQFAADzRw9vdCUARw8RNCBJg8QQ80cPb3wlAEcPETwgSYPEEPNDD29sJQBDDxEsIEmDxBDzQw9v"
+    sBase64 .= "TCUAQw8RDCBJg8QQ80MPb2QlAEMPESQgSYPEEPNDD29UJQBDDxEUIEmDxBBJOfR0cPNDD290JQBDDxE0IPNDD298JRBDDxF8IBDzRw9vRCUgRw8RRCAg80MP"
+    sBase64 .= "b0QlMEMPEUQgMPNHD29MJUBHDxFMIEDzRw9vVCVQRw8RVCBQ80cPb1wlYEcPEVwgYPNHD29kJXBHDxFkIHBJg+yASTn0dZBJjVQ1AEgB8Ukp8kg58A+EGfb/"
+    sBase64 .= "/0mJwEkp8E2NWP9Jg/sGdiZJi3w1AEgB3kqJPD5NicdJg+f4TAH6TAH5TSn6QYPgBw+E4/X//w+2MkCIMU2F0g+E1PX//0QPtmIBRIhhAUmD+gEPhMH1//9E"
+    sBase64 .= "D7ZCAkSIQQJJg/oCD4Su9f//RA+2WgNEiFkDSYP6Aw+Em/X//w+2egRAiHkESYP6BA+EifX//0QPtnoFRIh5BUmD+gUPhHb1//9ED7ZSBkkBxUSIUQaLS0gB"
+    sBase64 .= "wYlLSEkpwQ+FbfX//+ms7///Dx9AAEiJ30yJjCTYAQAA6IAEAABMi4wk2AEAAMeDzAAAAAAAAABJg+kBD4RO+f//STnpD4LOAQAARYn6SYnoQcHqA0SJ0kWJ"
+    sBase64 .= "00SJ0ESJVCQc0epBg+MBg+D+RIl8JCyJVCQkRY1y/02Jx0aNJNUAAAAARIlcJCiNNMUAAAAARIl0JCBNic5MiSQkTYnsQYnFSIlsJBBIid1IifNmDx+EAAAA"
+    sBase64 .= "AABEi0wkHEWFyQ+EIgEAAIN8JCABD4ZHAwAATInnSPfXSI0MLzH/SIP5Dg+HgQEAAEiLNCRMjV74ScHrA0mDwwFBg+MHD4SFAAAASYP7AXRsSYP7AnRZSYP7"
+    sBase64 .= "A3RGSYP7BHQzSYP7BXQgSYP7BnQNTYsMJEwxTQC/CAAAAEmLDDxIMUw9AEiDxwhNixQ8TDFUPQBIg8cITYsEPEwxRD0ASIPHCEmLFDxIMVQ9AEiDxwhJiwQ8"
+    sBase64 .= "SDFEPQBIg8cISYs0PEgxdD0ASIPHCEg5PCR0Yk2LHDxMMVw9AE2LTDwITDFMPQhJi0w8EEgxTD0QTYtUPBhMMVQ9GE2LRDwgTDFEPSBJi1Q8KEgxVD0oSYtE"
+    sBase64 .= "PDBIMUQ9MEmLdDw4SDF0PThIg8dASDk8JHWnZg8fhAAAAAAASInvTQH8TSn+6LICAABMi3wkEE05/g+DtP7//0SLfCQsSInrTYnlTYnxTYX2D4Sl7f//i7vM"
+    sBase64 .= "AAAAS41sDQBmkIn5RQ+2dQBBifyDxwGD4QdBwewDSYPFAcHhA0nT5k4xNOOJu8wAAABEOf8PhM8BAABMOe11yuld7f//Dx9EAADzQQ9vBCTzD29tAESLVCQk"
+    sBase64 .= "Zg/vxQ8RRQBBg/oBD4ZuAQAA80EPb0wkEPMPb2UQZg/vzA8RTRBBg/oCD4RQAQAA80EPb1QkIPMPb10gZg/v0w8RVSBBg/oDD4QyAQAA80EPb3QkMPMPb30w"
+    sBase64 .= "Zg/v9w8RdTBBg/oED4QUAQAA80UPb0QkQPNED29NQGZFD+/BRA8RRUBBg/oFD4TzAAAA80UPb1QkUPNED29dUGZFD+/TRA8RVVBBg/oGD4TSAAAA80UPb2Qk"
+    sBase64 .= "YPNED29tYGZFD+/lRA8RZWBBg/oHD4SxAAAA80UPb3QkcPNED299cGZFD+/3RA8RdXBBg/oID4SQAAAA80EPb4QkgAAAAPMPb62AAAAAZg/vxQ8RhYAAAABB"
+    sBase64 .= "g/oJdG3zQQ9vjCSQAAAA8w9vpZAAAABmD+/MDxGNkAAAAEGD+gp0SvNBD2+UJKAAAADzD2+doAAAAGYP79MPEZWgAAAAQYP6C3Qn8w9vtbAAAADzQQ9vvCSw"
+    sBase64 .= "AAAAZg/v9w8RtbAAAABmLg8fhAAAAAAARItEJChFhcAPhOL9//9EiepJiwQcSDFE1QDp0f3//5Ax/+nI/P//Zg8fhAAAAAAASInf6HgAAADHg8wAAAAAAAAA"
+    sBase64 .= "TDntD4R96///Mf/p3v3///NFD29tAEG8EAAAAEUPESjpB/r//0yJ6jH26eb6//9Bg8kKTI18JFBMjWQkMEWJyEyNtCSQAAAA6VHt//9FMdJFMcCF7Q+Ewvv/"
+    sBase64 .= "/+km6///McDDZi4PH4QAAAAAAJBBV0iJ+EFWQVVBVFVTSIHsoAAAAEiLdyhMi2dQSItXCEiLT3hIi1hYTIuAgAAAAEiJdCQgTItIEEyLH0iJFCRIi6+gAAAA"
+    sBase64 .= "TItoOEiJXCRISIt/MEyJRCRoTIlMJAhMi5CoAAAASIl8JChMiWwkMEyLcGBIi3AYTItAIEyJpCSIAAAASYnMSIuYkAAAAEyLaEhMiXQkUEyLcHBMi7iIAAAA"
+    sBase64 .= "SIl0JBBIi1BASIt4aEiJXCR4SIuwmAAAAEyJRCQYTIlsJEBMi4iwAAAATIl0JGBMiXwkcEyLuLgAAABIiVQkOEiLkMAAAABIiXwkWEiNPc0nAABIibQkgAAA"
+    sBase64 .= "AEiNNY4nAABIibwkmAAAAEiNPV8nAAAPH4AAAAAASItMJCBIi5wkiAAAAEyLRCQoTIs0JEyLbCRITDHZSDHZTTHGSItcJGhMi0QkME0x7kyLbCQITDHhSTHe"
+    sBase64 .= "SItcJFBIMelNMcVMi0QkcE0x1kkx3UiLXCQ4TTHFTItEJBBNMc1JMdhIi1wkWEkx2EiLXCR4STHYSItcJBhNMfhMiYQkkAAAAEyLRCRATDHDSYnYSItcJGBJ"
+    sBase64 .= "MdhIi5wkgAAAAEkx2EyJ80kx0EjRw0wxw0kx20kx3EyJGEyLXCQgTIlgeEyLJCRJMdtMiVgoTIucJIgAAABJMdtIMetIi2wkKEiJmKAAAABMietMiVhQSNHD"
+    sBase64 .= "TItcJEhIMctIMd1JMdtJMdxMiVhYTIlgCEiJaDBIi2wkaEyLnCSQAAAASDHdTDHTSdHATYnaSImogAAAAE0x6EjRwUnRwkiLbCRQTItsJDhMMdlNMfJMi3Qk"
+    sBase64 .= "CEiJmKgAAABIi1wkMEwx1U0xxUyLXCRgTTHWSIloYEiLrCSAAAAATIlwEEyLdCRwTDHTSTHLSIlYOEiLXCR4SDHNTTHWTTHKTItMJBBMiWhATImQsAAAAEyL"
+    sBase64 .= "VCRYTDHDTTHBTImwiAAAAE0xwk0x+EyLfCQYTIlIGEyJgLgAAABMi0QkQEkxz0yJUGhJMchIMdFMiXggMdJIiZiQAAAATIlASEyJWHBIiaiYAAAASImIwAAA"
+    sBase64 .= "AA+2DBcPtlwXAkQPtlwXA0yNNMgPtgwWTI082E2LLkqNLNhJ08QPtkwWAU2JJkQPtmQXAUnTxQ+2TBYCTo0U4E2LCk2JKk2LB0QPtmwXBEnTwQ+2TBYDRA+2"
+    sBase64 .= "VBcFTYkPTIt1AE6NJOhJ08APtkwWBE6NPNBMiUUASYscJEnTxg+2TBYFRA+2RBcGTYk0JE2LD0jTww+2TBYGTo0cwEQPtnQXB0mJH0mLK0nTwQ+2TBYHTo0s"
+    sBase64 .= "8EiDwghNiQtNi2UASNPFSYltAEiD+hgPhTD///9Mi2AYTIsITItAEEiLUCBIi0gITYniSffRTItoMEyJw0mJ10n30kyLWEBJIclJIdJI99NJ99dJMdFMIzhI"
+    sBase64 .= "i1BITCHjTTHnTIntTItgOEyLcChIMctNMcJMiXwkEEj31UyJeBhJiddMIeVI99FIiRwkSffXTDH1SIlYCEyJ400h90n31kyJVCQISPfTTSHuTTHfTIlQEE2J"
+    sBase64 .= "2kwh20kx1kn30kwx60yLaFhMiUwkGEkh0kyJSCBNMeJIiWgoTItgYEyJ6kiJbCQgSPfSSIlcJChMIeJMieVIiVgwSPfVTIlUJDBMiVA4TIl8JDhMiXhATIl0"
+    sBase64 .= "JEBMiXBITItwUEyLWGhMi0hwTDHyTIt4eE2Jykwh3UyJ20iJUFBJ99JMMe1I99NIiZQkiAAAAE0h8kn31kwhy0iJbCRITSHuTIuoiAAAAE0x2kwx400xzkyL"
+    sBase64 .= "mJAAAABIiWhYTIl0JGBMi4iYAAAATInqTIlwcEyLsIAAAABMid1I99JIiVwkUEwh2kj31U2J9EiJWGBMictMMfJJ99RI99NMiVQkWE0h7EyJUGhNMfxMIc1M"
+    sBase64 .= "IftJ99dMMdtNIfdMi7C4AAAATDHtTTHPSIlcJHhMIcFMi6jAAAAASImYkAAAAEiLmKgAAABNifFMibwkgAAAAEn30UyJuJgAAABMi7iwAAAATSHpSIlsJHBI"
+    sBase64 .= "iaiIAAAASIndTYn6TTH5SPfVSIlUJGhJ99JIiZCAAAAATCH9TYnvTSHySIuQoAAAAEn310kx2kyJYHhIMdVJIddI99JIiaigAAAASCHaTTH3TImQqAAAAEwx"
+    sBase64 .= "6kgzCEyLhCSYAAAASYnLTImIsAAAAEiNDSMjAABMibi4AAAASImQwAAAAEmDwAhNM1j4TIkYTImEJJgAAABJOcgPhZH6//9IgcSgAAAAW11BXEFdQV5BX8MP"
+    sBase64 .= "H4AAAAAAQVdJifNIidCJykFWQVVBVEmJ/FVMic1TSI1fEEiB7MgAAABEi28cRIt3GItPDESLfxRIiVwkeEGLWwhEi08IRIlsJDxFi2sMi3cERIl0JEBFizNE"
+    sBase64 .= "ixeJTCQ4icFEiXwkRIt/EEjB6CCJXCQIRIlsJChEiXQkUEWLewRFi2scQYtbGMdEJGQHAAAARYtzEESJfCRMRIlsJAxFi3sURYtrLIlcJBBEiXQkJEGLWyhF"
+    sBase64 .= "i3MgRIl8JCxEiWwkFEWLeyRFi2s8iVwkWESJdCRUQYtbOEWLczBFi1s0SIlsJHBEiUQkSESJfCQwQb869U+lRIlsJDREi2wkUIlcJCC7Z+YJakSJdCQcQb5y"
+    sBase64 .= "8248RIlcJBhBu4WuZ7tMiWQkaEWJ/EWNRD0Ai2wkTEUBwkSLRCQsRDHRQQHqi2wkEMHBEAHLMd/BzwxBAfpEMdHByQhEjSwLi1wkCEQx78HPB4l8JGCLfCRE"
+    sBase64 .= "AfsB84t0JCgx2MHAEAHzi3QkQEaNPBhEMf9BiftBwcsMRAHbMdjByAhBAceJRCRci0QkJEUx+wHwQcHLB0EBwYtEJDhEMcrBwhBBAdZEMfbBzgxFAcFEi0Qk"
+    sBase64 .= "PEEB8UKNfAUAi2wkSEQxygHHi0QkDMHKCDH9QQHWwcUQAceLRCRURDH2QQHswc4HRTHgQQHCi0QkMEHByAxFAdpEAccx/cHNCEEB7EQx1UEBwotEJFzBxRBF"
+    sBase64 .= "MeBBAe5BwcgHRTHzQcHLDEUB2kQx1cHNCIlsJEhBAe6LbCRYRTHzAetBwcsHiWwkXAHzRIlcJEQx2cHBEEEBzEQx5kGJ84t0JBRBwcsMAfNCjTQbi1wkHDHx"
+    sBase64 .= "QQHZwckIRQHBQQHMRDHIRTHjwcAQQcHLB0KNHChEi2wkGESJXCRAQTHYQcHIDEUB6USLbCRgRQHBRDHIwcgIAcNBMdhBwcgHRIlEJDxEi0QkIEQBx0aNBC9E"
+    sBase64 .= "ie9EMcLBwhBGjRw6RIt8JDREMd/BzwxFAfhEi3wkEEWNLDhEMepEiWwkOESLbCQIi2wkKESLRCQMwcoIQQHTiWwkCItsJBhEMd9EiUQkKESLRCQkwc8HiWwk"
+    sBase64 .= "DItsJCxEiUQkEESLRCQUiWwkFItsJByDbCRkAYlsJFiLbCQgiWwkGItsJDCJbCQci2wkNIlsJCB0QotsJFREiUQkMESLRCQoiWwkNItsJExEiUQkJESLRCRc"
+    sBase64 .= "iWwkVItsJFBEiUQkKIlsJCxEiWwkUESJfCRM6YD9//9mkESLRCRESItsJHBFieVEiZQkgAAAAESLfCRITItkJGhEibQkqAAAAESJhCSUAAAARItEJEBEibwk"
+    sBase64 .= "vAAAAESJhCSYAAAARItEJDyJtCSEAAAARImEJJwAAABEi0QkOImMJLAAAABEiYQkjAAAAEyNRTBEiawkrAAAAESJjCSIAAAAiYQktAAAAImcJKAAAACJlCS4"
+    sBase64 .= "AAAARImcJKQAAACJvCSQAAAATTnEcwpMi0QkeEw5xXJlZg9vhCSgAAAAZg/vhCSAAAAAZg9vlCSwAAAAZg/vlCSQAAAADxFFAPNBD28MJGYP74wkoAAAAA8R"
+    sBase64 .= "VRAPEU0g80EPb1wkEGYP75wksAAAAA8RXTBIgcTIAAAAW11BXEFdQV5BX8NBMdpEMd5FMfExz0SJVQBBMxwkiV0giXUERTNcJAREiU0IRItMJDhEiV0kRTN0"
+    sBase64 .= "JAhFMelEiXUoRIt0JEBEiU0MRYtUJAyJfRBBMdZFMepEiVUsQTNMJBCJTTCLTCREMcGJTRRBM0QkFIlFNESJdRhBM1QkGIlVOItUJDxEMfqJVRxBi3QkHEQx"
+    sBase64 .= "/ol1POld////Dx+AAAAAAEiF0g+ERwYAAEFXTI1fKEFWSYn+QVVBVFVIidVTSInzSIHsOAEAAItPaGYPH0QAAEWLZmxEieLB4gYByoH6AAQAAA+EBgQAAIP5"
+    sBase64 .= "QA+ERwMAAL9AAAAAQYnIKc9LjQwDSDnvSA9H/UiNd/9Ig/4GD4YcAwAAS41UBihMjVMBRTHtSYnRTSnRSYP5Dg+HIAEAAEiJ+IPgBw+EggAAAEiD+AF0akiD"
+    sBase64 .= "+AJ0V0iD+AN0REiD+AR0MUiD+AV0HkiD+AZ0Cw+2E0G9AQAAAIgRRg+2BCtGiAQpSYPFAUYPtiQrRogkKUmDxQFGD7Y8K0aIPClJg8UBRg+2FCtGiBQpSYPF"
+    sBase64 .= "AUYPtgwrRogMKUmDxQFCD7Y0K0KINClJg8UBTDnvdGJCD7YEK0KIBClCD7ZUKwFCiFQpAUYPtkQrAkaIRCkCRg+2ZCsDRohkKQNGD7Z8KwRGiHwpBEYPtlQr"
+    sBase64 .= "BUaIVCkFRg+2TCsGRohMKQZCD7Z0KwdCiHQpB0mDxQhMOe91oQ8fAEGLTmhIAfsB+UGJTmhIKf0PhZr+//9IgcQ4AQAAW11BXEFdQV5BX8MPH4QAAAAAAEiD"
+    sBase64 .= "/g4PhosEAABJifhJg+DwTY1g8EnB7ARJg8QBQYPkBw+EhwAAAEmD/AF0bUmD/AJ0WEmD/AN0Q0mD/AR0LkmD/AV0GUmD/AYPhTQEAADzQg9vHCtCDxEcKkmD"
+    sBase64 .= "xRDzQg9vJCtCDxEkKkmDxRDzQg9vBCtCDxEEKkmDxRDzQg9vDCtCDxEMKkmDxRDzQg9vNCtCDxE0KkmDxRDzRg9vBCtGDxEEKkmDxRBNOcV0b/NGD28MK0YP"
+    sBase64 .= "EQwq80YPb1QrEEUPEVQVEPNGD29cKyBFDxFcFSDzRg9vZCswRQ8RZBUw80YPb2wrQEUPEWwVQPNGD290K1BFDxF0FVDzRg9vfCtgRQ8RfBVg80IPb2wrcEmD"
+    sBase64 .= "7YBBDxFsFfBNOcV1kUqNBANMAcFMKcZMOccPhKD+//9Jif9NKcdNjVf/SYP6BnYiTosMA06JDAJMifpIg+L4SAHQSAHRSCnWQYPnBw+Ebv7//0QPtgBEiAFI"
+    sBase64 .= "hfYPhF7+//9ED7ZgAUSIYQFIg/4BD4RL/v//RA+2aAJEiGkCSIP+Ag+EOP7//0QPtngDRIh5A0iD/gMPhCX+//9ED7ZQBESIUQRIg/4ED4QS/v//RA+2SAVE"
+    sBase64 .= "iEkFSIP+BQ+E//3//w+2cAZAiHEG6fL9//9mkEUx7en4/P//80EPb24oRTHASYtWIEWF5PNBD29+OEEPlMBIjXQkMEyJ9/NBD29WSPNBD29eWLlAAAAATI1M"
+    sBase64 .= "JHBMiVwkCEGDxAEPKWwkMA8pfCRADylUJFAPKVwkYOi+9v//v0AAAABmD29kJHBmD2+EJIAAAABIOf1Mi1wkCGYP78lFiWZsSA9G/UHHRmgAAAAARTHAQQ8R"
+    sBase64 .= "JkyJ2UEPEUYQSI13/0EPEU4oQQ8RTjhBDxFOSEEPEU5Y6Rz8//9Ni24gRTHARYXk80EPb3YoQQ+UwPNFD29GOEyNTCRw80UPb05I80UPb1ZYQYPIAkyJ6kyJ"
+    sBase64 .= "90iNdCQwuUAAAABMiVwkCA8pdCQwRA8pRCRARA8pTCRQRA8pVCRg6AL2//9NjU0BQYPlAUyLXCQID4SQAQAASI2EJPAAAABFi2ZwTIlMJBBMjawksAAAAEiJ"
+    sBase64 .= "RCQIZkQPb1wkcGZED2+kJIAAAABIiVwkGEyJXCQoSIlsJCBEieVNifRNic4PH4QAAAAAAESNff9Mi0wkCLlAAAAAMdJNiftFiXwkcEG4BAAAAInrScHjBUyJ"
+    sBase64 .= "7knR7kyJ/UQPKZwk0AAAAEuNfBx080QPb28Q80QPbzdIjT3zGAAARA8ppCTgAAAARA8ptCSwAAAARA8prCTAAAAA6DP1//9mRA9vnCTwAAAAZkQPb6QkAAEA"
+    sBase64 .= "AEQPKVwkcEQPKaQkgAAAAEH2xgEPhGb///+J2kyLTCQQSItcJBhNieZIi2wkIEyLXCQov0AAAABJwecFZg/v/2ZED289lxgAAEg5/WYPby2cGAAAS41MPnBI"
+    sBase64 .= "D0b9RA8RWQRFMcBEDxFhFEyJ2UGJVnBIjXf/TYlOIEnHRmgAAAAARQ8RPkEPEW4QQQ8RfihBDxF+OEEPEX5IQQ8RfljpN/r///MPbxNBvRAAAAAPERLpuvv/"
+    sBase64 .= "/0iJ2EUxwOmQ/P//w0WLfnBmRA9vXCRwZkQPb6QkgAAAAEGNVwHpVP///5BIifhIiz5IMzpIidGJ+kjB7yDzD28ISA+v12ZID27CDxYGZg/UwQ8RAEyLRghM"
+    sBase64 .= "i0kIDxLQZkkPfsJmSA9+100xwU0BwkWJy0nB6SBMiRBND6/LTAHPSIl4CEyLVhBMi0EQTTHQTANQGEyJwkWJwUyJUBhIweogSQ+v0UgDUBBIiVAQTIteGEiL"
+    sBase64 .= "eRhMMd9JAdNIifpBifhMiVgQSMHqIEkPr9BMAdJIiVAYTItWIEyLSSBNMdFMA1AoTYnLRInPTIlQKEnB6yBMD6/fTANYIEyJWCBIi1YoTItBKEkx0EwB2k2J"
+    sBase64 .= "wUWJw0iJUCBJwekgTQ+vy00B0UyJSChIi34wTItRMEkx+kgDeDhMidJFidBIiXg4SMHqIEkPr9BIA1AwSIlQMEiLdjhIi0k4SDHxSAHWQYnJSMHpIEiJcDBM"
+    sBase64 .= "D6/JSQH5TIlIOMNmDx+EAAAAAABIi0YISIsWSDNHCEgzF0j34kgx0MNmZi4PH4QAAAAAAEFXSInxQVZJif5BVUFUVVNIgexYAQAASItHQEiJRCQYSD3wAAAA"
+    sBase64 .= "D4bpBgAARItvSPMPbx/zD29XEPMPb08gSY11//MPb0cwRIlsJFBIifcPKZwk0AAAAEjB7wYPKZQk4AAAAA8pjCTwAAAADymEJAABAAAPhFwCAABMiWwkIA8S"
+    sBase64 .= "4w8S6g8S8UiNBSIVAABIiXQkQA8S+GZJD37kTI08+EyJdCQwSY2WkAAAAGZJD37aTIk8JGZID37tZkkPftFmSA9+80iJTCRIZkkPfshmSQ9++2ZID37HZg8f"
+    sBase64 .= "hAAAAAAATIsyTIsoTIt6CEiLcAhNMfVEielJwe0gTDH+SQ+vzUmJ9UnB7SBMAflBifdIi3AYTQ+v70yLehhJAcpMMf5NAfVMi3IQTQHsTItoEE0x9USJ6UnB"
+    sBase64 .= "7SBJD6/NQYn1SMHuIEwPr+5Ii3AoTAH5TIt6KE0B9UyLciBJAclMAe1Mi2ggTDH+TTH1TInpRYntSMHpIEkPr81Mi2gwTAH5SYn3ifZJwe8gSQHITA+v/kiL"
+    sBase64 .= "cDhNAfdMi3IwTAH7TIt6OE0x9UyJ6Uwx/kWJ7UjB6SBIg8JASIPACEkPr81MAflBifdIwe4gTA+v/kgBz00B900B+0g5BCQPhQX///9Mi2wkIEyJlCTQAAAA"
+    sBase64 .= "TImkJNgAAABIi3QkQEyJjCTgAAAATIt0JDBIiawk6AAAAEiLTCRITImEJPAAAABIiZwk+AAAAEiJvCQAAQAATImcJAgBAABJg/0/D4emAAAASY1uUEG7PwAA"
+    sBase64 .= "AEG5QAAAAEuNVC5QTInI80QPbwJIwegERA8phCQQAQAASIP4AQ+E1QIAAPNED29KEEQPKYwkIAEAAEiD+AIPhLwCAADzRA9vUiBEDymUJDABAABIg/gED4Wj"
+    sBase64 .= "AgAA80QPb1owTI2EJBABAABEDymcJEABAABNhe10aUmNrpAAAABBuUAAAABMjbwkUAEAAOkuAwAASYP9QA+FZw4AAE+NRC5Q80UPbzjzQQ9vWBDzQQ9vUCDz"
+    sBase64 .= "QQ9vSDBMjYQkEAEAAEQPKbwkEAEAAA8pnCQgAQAADymUJDABAAAPKYwkQAEAAEyJxkiNvCTQAAAASIlMJCBIjRXuEgAA6FD7//9Mi5wk2AAAAEyLjCTQAAAA"
+    sBase64 .= "SL4s9yGtHN7UbUi46YOQl9tyQKRIi1wkGEyLlCToAAAATDHOTDHYTIuEJOAAAABIi6wk+AAAAEj35kiLTCQgSInGSInXSLikt7NnH8t55ki6TszA5XiCWtBM"
+    sBase64 .= "McBMMdJI9+JIMcJIifhIi7wk8AAAAEgx8EiNNAJIuIfK64WxeTeeSLp090MkjuA1kEgPr9hIMepIuH3M/3IhuAhGSDH4SPfiSAHeSIucJAgBAABJidRIuruR"
+    sBase64 .= "wwDLiNBlSTHESDHaSLjmgTomTDwoUkkB9EiLtCQAAQAASDHwSPfiSIkEJEiLBCRIiVQkCEgxwkqNBCJJvPl5N56RZ1YWSInCSMHqJUgxwkkPr9RIidBIwegg"
+    sBase64 .= "SDHCSLi0WTHIn37J2UkxwUiJEUi4eHNk6sWsgzRJMcNMichIiVEQSffjSYnRSTHBSLhP69QnPa6ywkkPr0ZASSnBSLjT68PFgaD/+kkxwEi4E2PrFw3dUbdJ"
+    sBase64 .= "McJMicBJ9+JIMcJIuPDaSdMWVSYpTY1EEf9IMfhIutRonisWvlh9SDHVSPflSInXSLrQMc5FyzqPlUgxx0gx00i4R6H8j/i40XpIMcZMAcdIifBI9+NIMcJI"
+    sBase64 .= "AfpIidBIweglSDHQSQ+vxEiJwkjB6iBIMdBIiUEISIHEWAEAAFtdQVxBXUFeQV/DTInPTI2EJBABAABNidpIg+fwSAH9SY0UOEkp+kH2wQ8PhJAAAABJKftN"
+    sBase64 .= "jWMBSYP7BnYnS40cLkyLXB9QTImcPBABAABMiedIg+f4SAH9SAH6SSn6QYPkB3RcRA+2fQBEiDpNhdJ0Tw+2RQGIQgFJg/oBdEJED7ZlAkSIYgJJg/oCdDMP"
+    sBase64 .= "tl0DiFoDSYP6A3QmRA+2XQREiFoESYP6BHQXD7Z9BUCIegVJg/oFdAlED7ZVBkSIUgZJja6QAAAAT408CEiD/g4PhqwMAADzRA9vZQBMiehIwegERQ8RJ0iD"
+    sBase64 .= "+AF0HPNED29tEEUPEW8QSIP4A3UL80QPb3UgRQ8RdyBMiepIg+LwSAHVSQHXSCnW9kQkUA8PhMn8//9JKdVNjWX/SYP8BnYyTYucFpAAAABIjZpQAQAASI08"
+    sBase64 .= "HE2JXDnATYnpSYPh+EwBzU0Bz0wpzkGD5QcPhIr8//9ED7ZtAEWIL0iF9g+Eefz//0QPtlUBRYhXAUiD/gEPhGb8//8PtlUCQYhXAkiD/gIPhFT8//8PtkUD"
+    sBase64 .= "QYhHA0iD/gMPhEL8//9ED7ZlBEWIZwRIg/4ED4Qv/P//RA+2XQVFiF8FSIP+BQ+EHPz//w+2dQZBiHcG6Q/8//9MjZeQAAAASIP4EA+GVAoAAEm4h8rrhbF5"
+    sBase64 .= "N55MjXjwTA+vwEyJPCRIPYAAAAAPhzsCAABIjWj/TYn5SI0dWg4AAEjB7QWJ6EGJ78HgBEHB5wWJRCQgSJhNY+9NjRwCSSnBSY10HQBEiXwkQE0B0UyJ3+hV"
+    sBase64 .= "+P//TInPSo10KxBOjSQA6ET4//9Ni0EITQMBTYsLTQNLCE2NPARNMeBJMcGF7Q+EKQEAAItEJCCLfCRASIs0JIPoEI1X4EiYTGPaTY0kAkgpxk2NLDJMiedJ"
+    sBase64 .= "jTQb6Pb3//9KjXQbEEyJ70iJRCQw6OT3//9Ii3QkMEiNPDBJAfBMAchNi00ITQNNAEkB/00xyE2LDCRNA0wkCEkxwYP9AQ+EtwAAAItEJCCLVCRATIskJIPo"
+    sBase64 .= "IIPqQEiYTGPaTY0sAkkpxEmNNBtNAdRMie/ohff//0qNdBsQTInnSIlEJCDoc/f//0iLdCQgSI08MEkB8EwByE2LDCRNA0wkCEkB/00xyE2LTQBNA00ISTHB"
+    sBase64 .= "g/0CdEpIiywkSIneTInX6Db3//9Ig8YQTAHVSYnCSInv6CT3//9JjRwCTQHCTAHITItFAE2LjpAAAABMA0UISQHfTQOOmAAAAE0x0EkxwU+NLAhNif5Ju4fK"
+    sBase64 .= "64WxeTeeSL5P69QnPa6ywk2J7EnB7iVND6/YSbhjrrLCd8rrhUnB7CVND6/ITTH+Sb/5eTeekWdWFk0x7E0Pr/dND6/nTQHLTInwTIniSMHoIEjB6iBJMcZJ"
+    sBase64 .= "MdRIi1QkGEyJMUyJYRBID6/WSQHTTInfSMHvJUkx+00Pr99NidlJwekgTTHLSffbTIlZCOmt+///TIuvmAAAAEyLn5AAAABIicZIunwBgSz3Ia0cSInXSYue"
+    sBase64 .= "qAAAAEjB7gRIuLj+bDkjpEu+TDHvTDHYSYuuoAAAAEj350gxwkmNhqAAAABKjTwCSImEJJgAAABIunJApKS3s2cfSLje1G3pg5CX20gx6Egx2kj34kiJRCQg"
+    sBase64 .= "SItEJCBIMcJJjYawAAAATI0MOkmLlrAAAABJi764AAAASImEJIAAAABIuMt55k7MwOV4SDHQSImUJJAAAABIuoJa0H3M/3IhSIm8JIgAAABIMddI9+dIiUQk"
+    sBase64 .= "IEiLRCQgSDHCSY2GwAAAAEqNPApJi5bAAAAASIlEJGhIuLgIRnT3QySOTYuOyAAAAEgx0EiJVCRgSLrgNZDmgTomTEyJTCRYSTHRSffhSIlEJCBIi0QkIEgx"
+    sBase64 .= "wkmNhtAAAABMjQw6SYuW0AAAAEiJRCRASLg8KFK7kcMAy0mLvtgAAABIMdBIiVQkeEi6iNBlixtTLqNIiXwkcEgx10j350iJRCQgSItEJCBIMcJJjYbgAAAA"
+    sBase64 .= "So08Ck2LjugAAABJi5bgAAAASImEJLgAAABIuHFkSJeiDflOSDHQTImMJMAAAABIiZQkyAAAAEi6OBnvRqnerNhJMdFJ9+FIiUQkIEiLRCQgSDHCSY2G8AAA"
+    sBase64 .= "AEyNDDpJi5bwAAAASYu++AAAAEiJhCSgAAAASLio+nY/45w0P0gx0EiJlCSwAAAASLr53LvHxwtPHUiJvCSoAAAASDHXSPfnSIlEJCBIi0QkIEiJVCQoSDHC"
+    sBase64 .= "SY2GAAEAAEqNPApJi5YAAQAASIlEJCBIuIpR4EvNtFkxTYuOCAEAAEgx0EiJVCRISLrIn37J2XhzZEyJTCRQSTHRSffhSIlEJDBIi0QkMEiJVCQ4SDHQSAH4"
+    sBase64 .= "SYnEScHsJUkxxEi4+Xk3npFnVhZMD6/gTIngSMHoIEkxxEiD/ggPhLsBAABIuDkjpEu+fAGBSLos9yGtHN7UbUkzhhABAABJM5YYAQAASPfiSIlEJDBIi0Qk"
+    sBase64 .= "MEiJVCQ4SDHCSQHUSIP+CQ+EdwEAAEi46YOQl9tyQKRIuqS3s2cfy3nmSTOGIAEAAEkzligBAABI9+JIiUQkMEiLRCQwSIlUJDhIMcJJAdRIg/4KD4QzAQAA"
+    sBase64 .= "SLhOzMDleIJa0Ei6fcz/ciG4CEZJM4YwAQAASTOWOAEAAEj34kiJRCQwSItEJDBIiVQkOEgxwkkB1EiD/gsPhO8AAABIuHT3QySO4DWQSLrmgTomTDwoUkkz"
+    sBase64 .= "hkABAABJM5ZIAQAASPfiSIlEJDBIi0QkMEiJVCQ4SDHCSQHUSIP+DA+EqwAAAEi4u5HDAMuI0GVIuosbUy6jcWRISTOGUAEAAEkzllgBAABI9+JIiUQkMEiL"
+    sBase64 .= "RCQwSIlUJDhIMcJJAdRIg/4NdGtIuJeiDflOOBnvSLpGqd6s2Kj6dkkzhmABAABJM5ZoAQAASPfiSIlEJDBIi0QkMEiJVCQ4SDHCSQHUSIP+D3UrSLg/45w0"
+    sBase64 .= "P/ncu0i6x8cLTx2KUeBJM4ZwAQAASTOWeAEAAEj34kgxwkkB1EyLDCRIjTUbCAAATQHrSAHrTQHRTInP6MPx//9Ig+53TInXTo08IEyLZCQY6K7x//9Ii7wk"
+    sBase64 .= "mAAAAEiDxhBJAcBJwewF6Jbx//9Ii7wkgAAAAEiDxhBJMdhJMcPof/H//0iLfCRoSIPGEEkBwOhu8f//SItcJGBIi2wkWEiDxhBMi6wkkAAAAEiLvCSIAAAA"
+    sBase64 .= "SQHDSAHdTAHvSTHoSTH7SIt8JEDoN/H//0iLvCS4AAAASIPGEEkBwOgj8f//SItcJHhIi5QkwAAAAEkBw0iLbCRwSIuEJMgAAABIi7wkoAAAAEgB3UgBwkwx"
+    sBase64 .= "wkkx60iDxhBJidDo5vD//0iLfCQgSIPGEEkBwOjV8P//SIt0JEhIi3wkUEyLrCSoAAAASIuUJLAAAABOjRwYSLj5eTeekWdWFkgB/kkB1Uwxxk0x3UmJ8E2J"
+    sBase64 .= "60nB6CVJweslSTHwTTHrTA+vwEwPr9hMicVMidtIwe0gSMHrIEkx6Ekx20mD/AQPhIMBAABJi54YAQAASYuuEAEAAEi4OSOkS758AYFIuiz3Ia0c3tRtSYu2"
+    sBase64 .= "KAEAAEgx2kgx6EgB60j34kgxwki46YOQl9tyQKRKjTwCTYuGIAEAAEi6pLezZx/LeeZIMfJMMcBMAcZI9+JIMf5JifBIiQQkSIsEJEiJVCQISDHQTAHYSDHD"
+    sBase64 .= "SYnbSYP8BQ+E9wAAAEmLvjgBAABJi64wAQAASLhOzMDleIJa0Ei6fcz/ciG4CEZJi55IAQAATYuGQAEAAEgx+kgx6EgB70j34kgxwki45oE6Jkw8KFJIjTQy"
+    sBase64 .= "SDHYSLp090MkjuA1kEwxwkkB2Ej34kkx8EiJBCRIiwQkSIlUJAhIMdBMAdhIMcdJiftJg/wHdXJJi55YAQAASYu+UAEAAEi4u5HDAMuI0GVIuosbUy6jcWRI"
+    sBase64 .= "SYuuaAEAAEgx+Egx2kgB30j34kgxwki4l6IN+U44Ge9KjTQCTYuGYAEAAEi6RqnerNio+nZIMepMMcBJAehI9+JJMfBIMdBMAdhIMcdJiftMi3QkGEyJz0iN"
+    sBase64 .= "NQwFAADo0O7//0iDxhBPjWQy4E6NFABMiefou+7//02LBCRNA0QkCEwB2E2LGU0DWQhNMdBNidlJMcHpn/f//0G7PwAAAEG5QAAAAEuNbC5QTSnrTSnpSYP7"
+    sBase64 .= "Dg+H4vD//0yNhCQQAQAATYnaTInC6e7z//9IhcAPhNcBAABIg3wkGAMPtq+QAAAAD4YqAQAASIN8JBgIRIu/kAAAAA+GzwEAAEiLXCQYTIuHkAAAAEi/uTlC"
+    sBase64 .= "6ntzgmdJuTpSlgk7vFavSbuHyuuFsXk3nkmLdBr4TDHHSIn4SA/PSTHxSffhSQHZSDHCTAHKSblYPdaSdnkCwkgB+kkx8Ui/+Xk3npFnVhZIidBIweglSDHQ"
+    sBase64 .= "SA+vx0iJwkjB6iBIMdBIukkjNjMAP5dZSIkBSInwSI1z/0wxwEjB5jZIMdBJ9+NMjQQGRInOuHbK64VID6/wTAHOSblP69QnPa6ywkgB1kiJ8EkPr/FID8hM"
+    sBase64 .= "McBJ9+FJicBIidBMicJIAfBIweolTDHCSA+v10iJ1kjB7iBIMfJIiVEQSInCSMHqJUgx0EgPr8dIicJIweogSDHQSIlBCOl38v//MdLpm/P//0iJwkGJwEUP"
+    sBase64 .= "tlwC/8HlEEjR6kHB4AgPtrQXkAAAAEQJxUi/T+vUJz2ussJBCetIvfl5N56xZ1YWweYYQQnzRInYQYHzm1onhw/IwcANTA+v3zWLICwwSA+vx02J2UnB6R1J"
+    sBase64 .= "icZNMctJwe4dTA+v3Uwx8EgPr8VNid9Jwe8gSInDTTH7SMHrIEyJWRBIMdhMiRlIiUEI6dbx//9mD28FTgMAAEm6f0mNRiTDAWBMiVYQDxEG6bjx//9Ii1wk"
+    sBase64 .= "GEWJ/knB5yBJuyXfmB5lHLKfSLqslMlNNCPwxEi/h8rrhbF5N55Bi0Qa/Em6otXsxXSxOsdJCcdIweAgTTHXTAnwTYn9TYn8SDHQScHEGEnBzQ9IjRSfTTHl"
+    sBase64 .= "SPfiTTHvSb35eTeekWdWFk0Pr/tNifhJwegjSQHYTTHHTQ+v+0yJ/kjB7hxJMfdMiTlMjTxCTYn+TYn6ScHuA0nB6iVJMcZNMfpMifNND6/VSMHrI0kx3k0P"
+    sBase64 .= "r/NNidRJwewgTTHiTInwTIlRCEjB6BxJMcZMiXEQ6d3w//9mLg8fhAAAAAAAZi4PH4QAAAAAAGYPH4QAAAAAAGDD//+ww///yMP//8DG//8Qx///gMr//6jK"
+    sBase64 .= "//9wwv//wMv//8DM//9Qw///AAAAAAoHCxESAwUQCBUYBA8XEw0MAhQOFgkGAQAAAAAAAAAAAQMGCg8VHCQtNwIOGyk4CBkrPhInPRQsAAAAAAAAAAAAAAAA"
+    sBase64 .= "AAAAAAAAAAAAAAAAAQAAAAAAAACCgAAAAAAAAIqAAAAAAACAAIAAgAAAAICLgAAAAAAAAAEAAIAAAAAAgYAAgAAAAIAJgAAAAAAAgIoAAAAAAAAAiAAAAAAA"
+    sBase64 .= "AAAJgACAAAAAAAoAAIAAAAAAi4AAgAAAAACLAAAAAAAAgImAAAAAAACAA4AAAAAAAIACgAAAAAAAgIAAAAAAAACACoAAAAAAAAAKAACAAAAAgIGAAIAAAACA"
+    sBase64 .= "gIAAAAAAAIABAACAAAAAAAiAAIAAAACAuP5sOSOkS758AYEs9yGtHN7UbemDkJfbckCkpLezZx/LeeZOzMDleIJa0H3M/3IhuAhGdPdDJI7gNZDmgTomTDwo"
+    sBase64 .= "UruRwwDLiNBlixtTLqNxZEiXog35TjgZ70ap3qzYqPp2P+OcND/53LvHxwtPHYpR4EvNtFkxyJ9+ydl4c2TqxayDNNPrw8WBoP/6E2PrFw3dUbfw2knTFlUm"
+    sBase64 .= "KdRonisWvlh9R6H8j/i40XrQMc5FyzqPlRYEKK/X+8q7S0B+Z+YJaoWuZ7ty8248OvVPpX9SDlGMaAWbq9mDHxnN4Ftn5glqha5nu3Lzbjw69U+lf1IOUYxo"
+    sBase64 .= "BZur2YMfGc3gW8KU0zgFgAYt2JhHAdMGqpk9rrLCAAAAAIfK64WxeTeeT+vUJz2ussL5eTeesWdWFmOussJ3yuuFd8rrhQAAAADFZ1YWL+vUJ7F5N54AAAAA"
+    sBase64 .= "/wD/AP8A/wAAAAAAAQAAAA=="
+    return sBase64
+}
+
+; Sets only the modified date of a file or link (not its target). Returns "" or an error message.
+;   psPathLong - full long path; ptModifiedFiletime - new modified date (FILETIME integer, UTC).
+fsSetModifiedTime(psPathLong, ptModifiedFiletime) {
+    ; FILE_WRITE_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    hFileHandle := DllCall("CreateFileW", "Str", psPathLong, "UInt", 0x100, "UInt", 7, "Ptr", 0, "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if (hFileHandle = -1)
+        return OSError(A_LastError).Message
+    oModifiedTime := Buffer(8)
+    NumPut("Int64", ptModifiedFiletime, oModifiedTime)
+    lSucceeded := DllCall("SetFileTime", "Ptr", hFileHandle, "Ptr", 0, "Ptr", 0, "Ptr", oModifiedTime)
+    iLastError := A_LastError
+    DllCall("CloseHandle", "Ptr", hFileHandle)
+    return lSucceeded ? "" : OSError(iLastError).Message
+}
+
+
+; Returns the line of a sidecar with a newly computed hash: SFV "name HASH" for CRC-32, xxhsum's
+; "XXH3_hash  name" for XXH3-64, GNU "hash  name" for the other algorithms.
+;   psAlgorithm - oAlgorithms key; psHash - lowercase hex digest; psName - file name written in the line.
+fsNewSidecarLine(psAlgorithm, psHash, psName) {
+    if (psAlgorithm = "CRC32")
+        return psName " " StrUpper(psHash)
+    return (psAlgorithm = "XXH3" ? "XXH3_" : "") psHash "  " psName
+}
+
+; ----------------------------------------------------------------------------- file system utilities
+; Reads a file's attributes, size and modified date. Returns {lExists, iSize, tModifiedFiletime, iAttr};
+; lExists is false for missing items and for folders.
+;   psPath - full path without the \\?\ prefix ("" = none).
+foQueryFile(psPath) {
+    oInfo := {lExists: false, iSize: -1, tModifiedFiletime: 0, iAttr: 0}
+    if (psPath = "")
+        return oInfo
+    oData := Buffer(36, 0)   ; WIN32_FILE_ATTRIBUTE_DATA
+    if !DllCall("GetFileAttributesExW", "Str", fsLongPath(psPath), "Int", 0, "Ptr", oData)
+        return oInfo
+    iAttributes := NumGet(oData, 0, "UInt")
+    if (iAttributes & 0x10)
+        return oInfo
+    oInfo.lExists := true, oInfo.iAttr := iAttributes
+    oInfo.tModifiedFiletime := NumGet(oData, 20, "Int64")
+    oInfo.iSize := (NumGet(oData, 28, "UInt") << 32) | NumGet(oData, 32, "UInt")
+    return oInfo
+}
+
+; Tells whether file attributes mark an online-only file (OneDrive/Dropbox/Google Drive placeholder).
+;   piAttributes - Win32 file attribute bits.
+flIsOnlineOnly(piAttributes) => !!(piAttributes & iOnlineMask)
+
+; Opens a file for sequential reading and returns the handle (-1 on failure).
+;   psPathLong - full long path.
+fhOpenForRead(psPathLong) => DllCall("CreateFileW", "Str", psPathLong, "UInt", 0x80000000, "UInt", 7, "Ptr", 0, "UInt", 3
+    , "UInt", 0x0A000000, "Ptr", 0, "Ptr")   ; SEQUENTIAL_SCAN | BACKUP_SEMANTICS
+
+; Reads a block of bytes at a file position; returns true only if the whole block was read.
+;   phFileHandle - handle from fhOpenForRead; piOffset - byte position; poTarget - Buffer that receives the
+;   data; piByteCount - number of bytes to read.
+flReadAt(phFileHandle, piOffset, poTarget, piByteCount) {
+    iBytesRead := 0
+    if !DllCall("SetFilePointerEx", "Ptr", phFileHandle, "Int64", piOffset, "Ptr", 0, "UInt", 0)
+        return false
+    return DllCall("ReadFile", "Ptr", phFileHandle, "Ptr", poTarget, "UInt", piByteCount, "UInt*", &iBytesRead, "Ptr", 0) && iBytesRead = piByteCount
+}
+
+; Normalizes and validates a root folder: full path, no trailing backslash, existing folder, within the
+; ~32,767-character limit. Returns the path, or "" with the reason in psErrorText.
+;   psPath - folder as typed (relative, \\?\ and / forms accepted); psErrorText - output: error message.
+fsNormalizeRoot(psPath, &psErrorText) {
+    psErrorText := ""
+    psPath := Trim(psPath, " `t`"")
+    if (psPath = "") {
+        psErrorText := fsLoc("errEnterFolder")
+        return ""
+    }
+    if (SubStr(psPath, 1, 8) = "\\?\UNC\")
+        psPath := "\\" SubStr(psPath, 9)
+    else if (SubStr(psPath, 1, 4) = "\\?\")
+        psPath := SubStr(psPath, 5)
+    sFullPath := fsFullPath(StrReplace(psPath, "/", "\"))
+    if (sFullPath = "") {
+        psErrorText := fsLoc("errInvalidPath", psPath, OSError(A_LastError).Message)
+        return ""
+    }
+    sFullPath := RTrim(sFullPath, "\")
+    if (StrLen(sFullPath) > 32000) {
+        psErrorText := fsLoc("errPathLimit")
+        return ""
+    }
+    iAttributes := DllCall("GetFileAttributesW", "Str", fsApiPath(sFullPath), "UInt")
+    if (iAttributes = 0xFFFFFFFF) {
+        psErrorText := fsLoc("errFolderNotFound", sFullPath, OSError(A_LastError).Message)
+        return ""
+    }
+    if !(iAttributes & 0x10) {
+        psErrorText := fsLoc("errNotFolder", sFullPath)
+        return ""
+    }
+    return sFullPath
+}
+
+; Returns the absolute form of a path (".", ".." and relative parts resolved), or "" when invalid.
+;   psPath - path without the \\?\ prefix.
+fsFullPath(psPath) {
+    iRequired := DllCall("GetFullPathNameW", "Str", psPath, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt")
+    if !iRequired
+        return ""
+    oFullBuffer := Buffer(iRequired * 2 + 2, 0)
+    DllCall("GetFullPathNameW", "Str", psPath, "UInt", iRequired + 1, "Ptr", oFullBuffer, "Ptr", 0, "UInt")
+    return StrGet(oFullBuffer)
+}
+
+; Converts a path to its long form: "C:\x" -> "\\?\C:\x", "\\server\share\x" -> "\\?\UNC\server\share\x".
+;   psPath - full path without the \\?\ prefix.
+fsLongPath(psPath) => SubStr(psPath, 1, 2) = "\\" ? "\\?\UNC\" SubStr(psPath, 3) : "\\?\" psPath
+
+; Long form for calls on the item itself (drive/share roots need a trailing backslash).
+;   psPath - full path without the \\?\ prefix.
+fsApiPath(psPath) {
+    sLongForm := fsLongPath(psPath)
+    if ((StrLen(psPath) = 2 && flHasDrivePrefix(psPath)) || ((iShareLength := fiShareRootLength(psPath)) && iShareLength = StrLen(psPath)))
+        sLongForm .= "\"
+    return sLongForm
+}
+
+; Returns the folder part of a path ("C:\a\b.txt" -> "C:\a"; a path without "\" is returned as-is).
+;   psPath - path.
+fsParentPath(psPath) => (iSlash := InStr(psPath, "\", , -1)) ? SubStr(psPath, 1, iSlash - 1) : psPath
+
+; Returns the last component of a path ("C:\a\b.txt" -> "b.txt").
+;   psPath - path.
+fsFileName(psPath) => SubStr(psPath, InStr(psPath, "\", , -1) + 1)
+
+; Returns the extension of a name: the text after its last "." ("" when there is none, when the name ends
+; with "." or when the "." is before position piMinDot).
+;   psName - file name; piMinDot - 2 to ignore a name that only starts with "." (".hidden").
+fsExtension(psName, piMinDot := 1) => ((iDot := InStr(psName, ".", , -1)) && iDot >= piMinDot) ? SubStr(psName, iDot + 1) : ""
+
+; Tells whether a path starts with a drive letter and a colon ("C:...").
+;   psPath - path.
+flHasDrivePrefix(psPath) => SubStr(psPath, 2, 1) = ":" && InStr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", SubStr(psPath, 1, 1))
+
+; Returns the length of the "\\server\share" part at the start of a path, 0 when there is none.
+;   psPath - path.
+fiShareRootLength(psPath) {
+    if (SubStr(psPath, 1, 2) != "\\")
+        return 0
+    iSlash := InStr(psPath, "\", , 3)
+    if (iSlash <= 3 || SubStr(psPath, iSlash + 1, 1) = "" || SubStr(psPath, iSlash + 1, 1) = "\")
+        return 0
+    iEnd := InStr(psPath, "\", , iSlash + 1)
+    return iEnd ? iEnd - 1 : StrLen(psPath)
+}
+
+; Tells whether RegExMatch/RegExReplace accept a text as subject. AutoHotkey's PCRE replaces UTF-16
+; validation with a quick check of the first and last character that uses the wrong mask, so it throws
+; "execution error -10" on valid text that starts with U+DC00-U+DFFF or U+FC00-U+FFFF (e.g. the fullwidth
+; "＜" U+FF1C, even U+FFFD) or ends with U+D800-U+DBFF or U+F800-U+FBFF.
+;   psText - subject.
+flRegExSafe(psText) {
+    iLength := StrLen(psText)
+    return !iLength || ((NumGet(StrPtr(psText), 0, "UShort") & 0xDC00) != 0xDC00
+        && (NumGet(StrPtr(psText), (iLength - 1) * 2, "UShort") & 0xDC00) != 0xD800)
+}
+
+; Returns a path relative to the searched folder, or the path itself when it is outside it.
+;   psPath - full path.
+fsRelativeToRoot(psPath) {
+    sPrefix := oApp.sRoot "\"
+    return (StrLen(psPath) > StrLen(sPrefix) && SubStr(psPath, 1, StrLen(sPrefix)) = sPrefix) ? SubStr(psPath, StrLen(sPrefix) + 1) : psPath
+}
+
+; ----------------------------------------------------------------------------- formatting
+; Formats a byte count in multiples: binary (KiB, MiB, GiB... base 1024) or SI (kB, MB, GB... base 1000)
+; depending on the selector, with about 3 significant digits.
+;   piByteCount - integer number of bytes (>= 0).
+fsFormatBytes(piByteCount) {
+    lUseSI := oApp.sUnitStyle = "si"
+    iBase := lUseSI ? 1000 : 1024
+    aUnitNames := lUseSI ? ["B", "kB", "MB", "GB", "TB", "PB", "EB"] : ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    if (piByteCount < iBase)
+        return fsFormatNumber(piByteCount) " B"
+    fScaled := piByteCount, iUnitIndex := 1
+    while (fScaled >= iBase && iUnitIndex < aUnitNames.Length)
+        fScaled /= iBase, iUnitIndex++
+    iDecimals := fScaled < 10 ? 2 : fScaled < 100 ? 1 : 0   ; about 3 significant digits
+    return fsFormatNumber(fScaled, iDecimals) " " aUnitNames[iUnitIndex]
+}
+
+; Formats a number with the given decimals and the selected separators (EU: 1.234.567,89 - US: 1,234,567.89).
+;   pfValue - number; piDecimals - digits after the decimal mark (default 0).
+fsFormatNumber(pfValue, piDecimals := 0) {
+    sPlainText := Format("{:." piDecimals "f}", pfValue)
+    sSignText := ""
+    if (SubStr(sPlainText, 1, 1) = "-")
+        sSignText := "-", sPlainText := SubStr(sPlainText, 2)
+    iPointPosition := InStr(sPlainText, ".")
+    sIntegerDigits := iPointPosition ? SubStr(sPlainText, 1, iPointPosition - 1) : sPlainText
+    sFractionDigits := iPointPosition ? SubStr(sPlainText, iPointPosition + 1) : ""
+    lUseUS := oApp.sNumberStyle = "us"
+    sIntegerDigits := RegExReplace(sIntegerDigits, "\d(?=(\d{3})+$)", "$0" (lUseUS ? "," : "."))
+    return sSignText sIntegerDigits (sFractionDigits != "" ? (lUseUS ? "." : ",") sFractionDigits : "")
+}
+
+; Converts a FILETIME (UTC) to local time text "yyyy-mm-dd hh:mm:ss[.fffffff]", using the daylight saving
+; rules of that date.
+;   ptFileTime - 64-bit integer (100 ns units since 1601-01-01 UTC); <= 0 returns "".
+;   plFraction - true to append the fraction of a second (7 digits), false for whole seconds.
+fsFileTimeToText(ptFileTime, plFraction := true) {
+    if (ptFileTime <= 0)
+        return ""
+    oFileTimeBuffer := Buffer(8), oSystemTime := Buffer(16), oLocalTime := Buffer(16)
+    NumPut("Int64", ptFileTime, oFileTimeBuffer)
+    if !DllCall("FileTimeToSystemTime", "Ptr", oFileTimeBuffer, "Ptr", oSystemTime)
+        return "?"
+    if !DllCall("SystemTimeToTzSpecificLocalTime", "Ptr", 0, "Ptr", oSystemTime, "Ptr", oLocalTime)
+        oLocalTime := oSystemTime
+    sWholeSeconds := Format("{:04}-{:02}-{:02} {:02}:{:02}:{:02}"
+        , NumGet(oLocalTime, 0, "UShort"), NumGet(oLocalTime, 2, "UShort"), NumGet(oLocalTime, 6, "UShort")
+        , NumGet(oLocalTime, 8, "UShort"), NumGet(oLocalTime, 10, "UShort"), NumGet(oLocalTime, 12, "UShort"))
+    return plFraction ? sWholeSeconds Format(".{:07}", Mod(ptFileTime, 10000000)) : sWholeSeconds
+}
+
+; Difference between two FILETIMEs in 100 ns units (second - first). With plSubSecond false, both times are
+; truncated to whole seconds first, so fractions of a second never count.
+;   ptFirstTime/ptSecondTime - 64-bit FILETIME integers; plSubSecond - true to keep the fractions.
+fiTimeDelta(ptFirstTime, ptSecondTime, plSubSecond) => plSubSecond ? ptSecondTime - ptFirstTime
+    : (ptSecondTime // 10000000 - ptFirstTime // 10000000) * 10000000
+
+; Formats a time difference as signed "Xd Xh Xm Xs", leaving out the parts that are zero (e.g. "+3h",
+; "-1d 2h 5s"); "0s" when there is no difference. Days use the thousands separator of the number format.
+;   piDelta100ns - difference in 100 ns units; plFraction - true to keep the fraction of a second.
+fsFormatDelta(piDelta100ns, plFraction := true) {
+    sSignText := piDelta100ns < 0 ? "-" : "+"
+    iTotal100ns := Abs(piDelta100ns)
+    iWholeSeconds := iTotal100ns // 10000000
+    iFraction100ns := plFraction ? Mod(iTotal100ns, 10000000) : 0
+    iDays := iWholeSeconds // 86400
+    iHours := Mod(iWholeSeconds, 86400) // 3600
+    iMinutes := Mod(iWholeSeconds, 3600) // 60
+    iSeconds := Mod(iWholeSeconds, 60)
+    aParts := []
+    if (iDays)
+        aParts.Push(fsFormatNumber(iDays) "d")
+    if (iHours)
+        aParts.Push(iHours "h")
+    if (iMinutes)
+        aParts.Push(iMinutes "m")
+    if (iFraction100ns)   ; seconds with their fraction (up to 7 digits, trailing zeros dropped)
+        aParts.Push(iSeconds (oApp.sNumberStyle = "us" ? "." : ",") RTrim(Format("{:07}", iFraction100ns), "0") "s")
+    else if (iSeconds)
+        aParts.Push(iSeconds "s")
+    return aParts.Length ? sSignText fsJoinArray(aParts, " ") : "0s"
+}
+
+; Joins the items of an array with a separator and returns the text.
+;   paItems - array of values; psSeparator - text placed between items.
+fsJoinArray(paItems, psSeparator) {
+    sJoined := ""
+    for xItem in paItems
+        sJoined .= (A_Index > 1 ? psSeparator : "") xItem
+    return sJoined
+}
+
+; ===========================================================================
+;  C7z — locating 7-Zip and using 7z.dll through its COM-like interfaces
+; ===========================================================================
+class C7z {
+    static sDllPath := "", sExePath := "", hModule := 0, pCreateObject := 0, sTempFolder := ""
+    ; format handler class ids: {23170F69-40C1-278A-1000-000110xx0000}
+    static oFormats := Map("7z", "{23170F69-40C1-278A-1000-000110070000}", "zip", "{23170F69-40C1-278A-1000-000110010000}"
+        , "rar", "{23170F69-40C1-278A-1000-000110030000}", "rar5", "{23170F69-40C1-278A-1000-000110CC0000}")
+    static sIidInArchive := "{23170F69-40C1-278A-0000-000600600000}"
+    static sIidSetProperties := "{23170F69-40C1-278A-0000-000600030000}"
+    static sIidSequentialIn := "{23170F69-40C1-278A-0000-000300010000}"
+    static sIidSequentialOut := "{23170F69-40C1-278A-0000-000300020000}"
+    static sIidInStream := "{23170F69-40C1-278A-0000-000300030000}"
+    static sIidStreamGetSize := "{23170F69-40C1-278A-0000-000300060000}"
+    static sIidProgress := "{23170F69-40C1-278A-0000-000000050000}"
+    static sIidOpenCallback := "{23170F69-40C1-278A-0000-000600100000}"
+    static sIidExtractCallback := "{23170F69-40C1-278A-0000-000600200000}"
+    static sIidOpenVolumeCallback := "{23170F69-40C1-278A-0000-000600300000}"
+    static sIidPassword := "{23170F69-40C1-278A-0000-000500100000}"
+    ; PROPIDs
+    static kpidPath := 3, kpidIsDir := 6, kpidSize := 7, kpidPackSize := 8, kpidAttrib := 9, kpidCTime := 10
+    static kpidMTime := 12, kpidSolid := 13, kpidEncrypted := 15, kpidSplitBefore := 16, kpidCRC := 19
+    static kpidMethod := 22, kpidBlock := 27, kpidNumBlocks := 38, kpidIsAltStream := 63
+
+    ; Finds 7z.dll and 7z.exe, always as a pair from one folder (7z.exe loads the 7z.dll of its folder).
+    ; Compiled: embedded copies (extracted to %TEMP%), the .exe folder, the installed 7-Zip. Script: the
+    ; script folder, the installed 7-Zip.
+    static fLocate() {
+        aInstalled := C7z.faInstalledFolders()
+        aFolders := []
+        if (A_IsCompiled && (sTemp := C7z.fsExtractEmbedded()) != "")
+            aFolders.Push(sTemp)
+        aFolders.Push(A_ScriptDir)
+        for sFolder in aInstalled
+            aFolders.Push(sFolder)
+        for sFolder in aFolders
+            if C7z.flUseFolder(sFolder)
+                return
+        ; no complete pair: take each one where it is (the window shows what is missing)
+        for sFolder in aFolders {
+            if (C7z.sExePath = "" && flUsableFile(sFolder "\7z.exe"))
+                C7z.sExePath := sFolder "\7z.exe"
+            if (C7z.hModule = 0 && flUsableFile(sFolder "\7z.dll"))
+                C7z.flLoadDll(sFolder "\7z.dll")
+        }
+    }
+
+    ; Installed 7-Zip folders (registry, Program Files), without duplicates.
+    static faInstalledFolders() {
+        aFolders := [], oSeen := Map()
+        oSeen.CaseSense := "Off"
+        aCandidates := []
+        for sRoot in ["HKLM", "HKCU"]
+            for sValue in ["Path64", "Path"]
+                try aCandidates.Push(RTrim(RegRead(sRoot "\SOFTWARE\7-Zip", sValue), "\"))
+        aCandidates.Push(A_ProgramFiles "\7-Zip", EnvGet("ProgramW6432") "\7-Zip")
+        for sFolder in aCandidates
+            if (sFolder != "" && sFolder != "\7-Zip" && !oSeen.Has(sFolder) && DirExist(sFolder))
+                oSeen[sFolder] := true, aFolders.Push(sFolder)
+        return aFolders
+    }
+
+    ; Uses the 7z.dll + 7z.exe pair of a folder when both are there and the DLL loads (64-bit).
+    static flUseFolder(psFolder) {
+        if !(flUsableFile(psFolder "\7z.exe") && flUsableFile(psFolder "\7z.dll"))
+            return false
+        if !C7z.flLoadDll(psFolder "\7z.dll")
+            return false
+        C7z.sExePath := psFolder "\7z.exe"
+        return true
+    }
+
+    static flLoadDll(psPath) {
+        hModule := DllCall("LoadLibraryW", "Str", psPath, "Ptr")   ; fails for a 32-bit DLL
+        pCreate := hModule ? DllCall("GetProcAddress", "Ptr", hModule, "AStr", "CreateObject", "Ptr") : 0
+        if !pCreate {
+            if hModule
+                DllCall("FreeLibrary", "Ptr", hModule)
+            return false
+        }
+        C7z.hModule := hModule, C7z.pCreateObject := pCreate, C7z.sDllPath := psPath
+        return true
+    }
+
+    ; Compiled only: extracts the embedded 7z.dll and 7z.exe to %TEMP%\ArchiveRepacker-7z-<pid> (removed at
+    ; exit by fRemoveTemp). Returns the folder, or "" when the .exe carries no usable copies.
+    static fsExtractEmbedded() {
+        C7z.fRemoveStaleTemp()
+        sFolder := A_Temp "\" sAppName "-7z-" DllCall("GetCurrentProcessId")
+        if !(DllCall("FindResourceW", "Ptr", 0, "Str", "SEVENZIP_DLL", "Ptr", 10, "Ptr")
+                && DllCall("FindResourceW", "Ptr", 0, "Str", "SEVENZIP_EXE", "Ptr", 10, "Ptr"))
+            return ""   ; compiled without them
+        try {
+            DirCreate(sFolder)
+            C7z.fSaveResource("SEVENZIP_DLL", sFolder "\7z.dll")
+            C7z.fSaveResource("SEVENZIP_EXE", sFolder "\7z.exe")
+        } catch as oError {
+            fDebug("7-Zip extraction to " sFolder " failed: " oError.Message)
+            try DirDelete(sFolder, true)
+            return ""
+        }
+        C7z.sTempFolder := sFolder
+        return sFolder
+    }
+
+    ; Writes an RCDATA resource of the .exe to a file (throws on failure).
+    static fSaveResource(psName, psPath) {
+        hResource := DllCall("FindResourceW", "Ptr", 0, "Str", psName, "Ptr", 10, "Ptr")   ; RT_RCDATA
+        iSize := hResource ? DllCall("SizeofResource", "Ptr", 0, "Ptr", hResource, "UInt") : 0
+        hData := hResource ? DllCall("LoadResource", "Ptr", 0, "Ptr", hResource, "Ptr") : 0
+        pData := hData ? DllCall("LockResource", "Ptr", hData, "Ptr") : 0
+        if (!pData || !iSize)
+            throw Error("resource " psName " not found")
+        oFile := FileOpen(psPath, "w")
+        iWritten := oFile.RawWrite(pData, iSize)
+        oFile.Close()
+        if (iWritten != iSize)
+            throw Error("resource " psName ": " iWritten " of " iSize " bytes written")
+    }
+
+    ; Removes the extracted copies of earlier runs whose process has ended (a crash skips the exit cleanup).
+    static fRemoveStaleTemp() {
+        Loop Files, A_Temp "\" sAppName "-7z-*", "D" {
+            iPid := SubStr(A_LoopFileName, StrLen(sAppName) + 5)
+            if (IsInteger(iPid) && !ProcessExist(Integer(iPid)))
+                try DirDelete(A_LoopFileFullPath, true)
+        }
+    }
+
+    ; At exit: unloads 7z.dll and deletes the extracted copies (running 7z.exe processes were stopped).
+    static fRemoveTemp() {
+        if (C7z.sTempFolder = "")
+            return
+        if C7z.hModule
+            DllCall("FreeLibrary", "Ptr", C7z.hModule), C7z.hModule := 0, C7z.pCreateObject := 0
+        Loop 10 {
+            try {
+                DirDelete(C7z.sTempFolder, true)
+                break
+            }
+            Sleep(100)
+        }
+        C7z.sTempFolder := ""
+    }
+
+    ; Returns a GUID buffer from its text form.
+    static foGuid(psGuid) {
+        static oCache := Map()
+        if !oCache.Has(psGuid) {
+            oGuid := Buffer(16, 0)
+            DllCall("ole32\CLSIDFromString", "Str", psGuid, "Ptr", oGuid)
+            oCache[psGuid] := oGuid
+        }
+        return oCache[psGuid]
+    }
+
+    ; Creates an archive handler (IInArchive) for a format key, single-threaded decoding (callbacks must run
+    ; on this thread). Returns the interface pointer or 0.
+    static fpNewArchive(psFormat) {
+        pArchive := 0
+        if DllCall(C7z.pCreateObject, "Ptr", C7z.foGuid(C7z.oFormats[psFormat]), "Ptr", C7z.foGuid(C7z.sIidInArchive), "Ptr*", &pArchive, "Int") || !pArchive
+            return 0
+        pSetProperties := 0
+        if (!ComCall(0, pArchive, "Ptr", C7z.foGuid(C7z.sIidSetProperties), "Ptr*", &pSetProperties, "Int") && pSetProperties) {
+            ; "mt" = 1 (no decoder threads) and "mtf" = off (no multi-thread coder mixer); each set alone so an
+            ; unknown name only fails its own call
+            ; ONE call: SetProperties replaces the whole property set, so separate calls would undo "mt".
+            ; Older handlers that do not know "mtf" refuse the pair; then "mt" alone is set.
+            static sMt := "mt", sMtf := "mtf"
+            oNames := Buffer(16), NumPut("Ptr", StrPtr(sMt), oNames, 0), NumPut("Ptr", StrPtr(sMtf), oNames, 8)
+            oValues := Buffer(48, 0)
+            NumPut("UShort", 19, oValues, 0), NumPut("UInt", 1, oValues, 8)      ; VT_UI4 1
+            NumPut("UShort", 11, oValues, 24), NumPut("Short", 0, oValues, 32)  ; VT_BOOL false
+            iResult := -1
+            try iResult := ComCall(3, pSetProperties, "Ptr", oNames, "Ptr", oValues, "UInt", 2, "Int")
+            if (iResult != 0)
+                try iResult := ComCall(3, pSetProperties, "Ptr", oNames, "Ptr", oValues, "UInt", 1, "Int")
+            fDebug("  " psFormat " handler: single-thread properties -> " Format("0x{:08X}", iResult & 0xFFFFFFFF))
+            ObjRelease(pSetProperties)
+        }
+        return pArchive
+    }
+
+    ; Reads a PROPVARIANT and clears it. Returns the value ("" when empty): strings, integers (bool -> 0/1,
+    ; FILETIME -> 64-bit integer).
+    static fxReadProp(poVariant) {
+        iType := NumGet(poVariant, 0, "UShort")
+        switch iType {
+            case 8: xValue := (pString := NumGet(poVariant, 8, "Ptr")) ? StrGet(pString, "UTF-16") : ""
+            case 11: xValue := NumGet(poVariant, 8, "Short") != 0
+            case 16, 17: xValue := NumGet(poVariant, 8, "UChar")
+            case 2, 18: xValue := NumGet(poVariant, 8, "UShort")
+            case 3, 19, 22, 23: xValue := NumGet(poVariant, 8, "UInt")
+            case 20, 21, 64: xValue := NumGet(poVariant, 8, "Int64")
+            default: xValue := ""
+        }
+        DllCall("ole32\PropVariantClear", "Ptr", poVariant)
+        return xValue
+    }
+
+    static fxItemProp(ppArchive, piIndex, piPropId) {
+        static oVariant := Buffer(24, 0)
+        NumPut("UShort", 0, oVariant, 0)
+        if ComCall(6, ppArchive, "UInt", piIndex, "UInt", piPropId, "Ptr", oVariant, "Int")
+            return ""
+        return C7z.fxReadProp(oVariant)
+    }
+
+    static fxArchiveProp(ppArchive, piPropId) {
+        static oVariant := Buffer(24, 0)
+        NumPut("UShort", 0, oVariant, 0)
+        if ComCall(8, ppArchive, "UInt", piPropId, "Ptr", oVariant, "Int")
+            return ""
+        return C7z.fxReadProp(oVariant)
+    }
+}
+
+; ===========================================================================
+;  CCom — minimal COM objects built from AutoHotkey callbacks (x64 only)
+;  Each interface is a 16-byte block {vtable pointer, owner id}; QueryInterface answers the IIDs the owner
+;  registered. Reference counting is not used: owners live until CCom.fFree after the operation.
+; ===========================================================================
+class CCom {
+    static oOwners := Map(), iNextId := 0
+    static sIidUnknown := "{00000000-0000-0000-C000-000000000046}"
+
+    ; Builds the interfaces of an owner. paInterfaces: [{aIids: [iid text...], aMethods: [callback names...]}]
+    ; (methods after the 3 IUnknown ones). Returns the pointer of the first interface (also poOwner.pCom).
+    static fpCreate(poOwner, paInterfaces) {
+        iId := ++CCom.iNextId
+        CCom.oOwners[iId] := poOwner
+        poOwner.iComId := iId, poOwner.oComIids := Map(), poOwner.aComBuffers := []
+        for oInterface in paInterfaces {
+            oVtable := Buffer((3 + oInterface.aMethods.Length) * 8)
+            NumPut("Ptr", CCom.fpCallback("QI"), oVtable, 0)
+            NumPut("Ptr", CCom.fpCallback("Ref"), oVtable, 8)
+            NumPut("Ptr", CCom.fpCallback("Ref"), oVtable, 16)
+            for sMethod in oInterface.aMethods
+                NumPut("Ptr", CCom.fpCallback(sMethod), oVtable, (2 + A_Index) * 8)
+            oBlock := Buffer(16)
+            NumPut("Ptr", oVtable.Ptr, oBlock, 0), NumPut("Ptr", iId, oBlock, 8)
+            poOwner.aComBuffers.Push(oVtable, oBlock)
+            for sIid in oInterface.aIids
+                poOwner.oComIids[StrUpper(sIid)] := oBlock.Ptr
+            if (A_Index = 1)
+                poOwner.pCom := oBlock.Ptr
+        }
+        return poOwner.pCom
+    }
+
+    static fFree(poOwner) {
+        if poOwner.HasOwnProp("iComId")
+            CCom.oOwners.Delete(poOwner.iComId)
+    }
+
+    ; Returns (creating once) the callback pointer for a method name. Names map to fiCom<Name> functions.
+    static fpCallback(psName) {
+        static oCallbacks := Map()
+        static oParamCounts := Map("QI", 3, "Ref", 1, "Read", 4, "Seek", 4, "GetSize", 2, "OpenSetTotal", 3, "OpenSetCompleted", 3
+            , "VolProp", 3, "VolStream", 3, "Password", 2, "ExSetTotal", 2, "ExSetCompleted", 2, "ExGetStream", 4
+            , "ExPrepare", 2, "ExResult", 2, "Write", 4)
+        if !oCallbacks.Has(psName)
+            oCallbacks[psName] := CallbackCreate(%"fiCom" psName%, "F", oParamCounts[psName])
+        return oCallbacks[psName]
+    }
+
+    static foOwner(ppThis) => CCom.oOwners.Get(NumGet(ppThis, 8, "Ptr"), "")
+}
+
+; Text form of a GUID at an address.
+fsGuidAt(ppGuid) {
+    oText := Buffer(80, 0)
+    DllCall("ole32\StringFromGUID2", "Ptr", ppGuid, "Ptr", oText, "Int", 40)
+    return StrUpper(StrGet(oText, "UTF-16"))
+}
+
+; Runs an owner method from a callback; any AutoHotkey error becomes E_FAIL (no error dialog mid-call).
+fiComDispatch(ppThis, psMethod, paArgs*) {
+    if oApp.lDebug
+        fDebugCallback(psMethod, paArgs)
+    try {
+        oOwner := CCom.foOwner(ppThis)
+        return oOwner ? oOwner.%psMethod%(paArgs*) : 0x80004005
+    } catch
+        return 0x80004005
+}
+
+; Low 32 bits of a callback argument as unsigned / signed.
+fiU32(piValue) => piValue & 0xFFFFFFFF
+fiS32(piValue) => (piValue & 0x80000000) ? (piValue & 0xFFFFFFFF) - 0x100000000 : piValue & 0xFFFFFFFF
+
+fiComQI(ppThis, ppIid, ppOut) {
+    try {
+        oOwner := CCom.foOwner(ppThis)
+        sIid := fsGuidAt(ppIid)
+        if (oOwner && sIid = CCom.sIidUnknown) {
+            NumPut("Ptr", ppThis, ppOut)
+            return 0
+        }
+        if (oOwner && oOwner.oComIids.Has(sIid)) {
+            NumPut("Ptr", oOwner.oComIids[sIid], ppOut)
+            return 0
+        }
+    }
+    NumPut("Ptr", 0, ppOut)
+    return 0x80004002   ; E_NOINTERFACE
+}
+fiComRef(ppThis) => 1
+fiComRead(ppThis, ppData, piSize, ppDone) => fiComDispatch(ppThis, "fiRead", ppData, fiU32(piSize), ppDone)
+fiComSeek(ppThis, piOffset, piOrigin, ppNewPos) => fiComDispatch(ppThis, "fiSeek", piOffset, fiU32(piOrigin), ppNewPos)
+fiComGetSize(ppThis, ppSize) => fiComDispatch(ppThis, "fiGetSize", ppSize)
+fiComOpenSetTotal(ppThis, ppFiles, ppBytes) => 0
+fiComOpenSetCompleted(ppThis, ppFiles, ppBytes) => 0
+fiComVolProp(ppThis, piPropId, ppVariant) => fiComDispatch(ppThis, "fiVolumeProp", fiU32(piPropId), ppVariant)
+fiComVolStream(ppThis, ppName, ppStream) => fiComDispatch(ppThis, "fiVolumeStream", ppName, ppStream)
+fiComPassword(ppThis, ppPassword) => fiComDispatch(ppThis, "fiPassword", ppPassword)
+fiComExSetTotal(ppThis, piTotal) => 0
+fiComExSetCompleted(ppThis, ppDone) => oApp.lCancel ? 0x80004004 : 0   ; E_ABORT stops the extraction
+fiComExGetStream(ppThis, piIndex, ppStream, piMode) => fiComDispatch(ppThis, "fiGetStream", fiU32(piIndex), ppStream, fiS32(piMode))
+fiComExPrepare(ppThis, piMode) => 0
+fiComExResult(ppThis, piResult) => fiComDispatch(ppThis, "fiSetResult", fiS32(piResult))
+fiComWrite(ppThis, ppData, piSize, ppDone) => fiComDispatch(ppThis, "fiWrite", ppData, fiU32(piSize), ppDone)
+
+; ---------------------------------------------------------------------------
+; CInStream — IInStream over one file or several files read as one (volume set .7z.001, .002...).
+class CInStream {
+    ; Opens the files; returns the stream object, or "" with the system message in psError.
+    static foOpen(paPaths, &psError) {
+        oStream := CInStream()
+        oStream.aParts := [], oStream.iPos := 0, oStream.iTotal := 0
+        for sPath in paPaths {
+            hFile := DllCall("CreateFileW", "Str", fsLongPath(sPath), "UInt", 0x80000000, "UInt", 7, "Ptr", 0, "UInt", 3, "UInt", 0x08000000, "Ptr", 0, "Ptr")
+            if (hFile = -1) {
+                psError := OSError(A_LastError).Message
+                oStream.fClose()
+                return ""
+            }
+            iSize := 0
+            DllCall("GetFileSizeEx", "Ptr", hFile, "Int64*", &iSize)
+            oStream.aParts.Push({hFile: hFile, iStart: oStream.iTotal, iSize: iSize})
+            oStream.iTotal += iSize
+        }
+        CCom.fpCreate(oStream, [{aIids: [C7z.sIidInStream, C7z.sIidSequentialIn], aMethods: ["Read", "Seek"]}
+            , {aIids: [C7z.sIidStreamGetSize], aMethods: ["GetSize"]}])
+        return oStream
+    }
+
+    fiRead(ppData, piSize, ppDone) {
+        iDone := 0
+        while (piSize > 0 && this.iPos < this.iTotal) {
+            oPart := ""
+            for oCandidate in this.aParts
+                if (this.iPos >= oCandidate.iStart && this.iPos < oCandidate.iStart + oCandidate.iSize) {
+                    oPart := oCandidate
+                    break
+                }
+            if !oPart
+                break
+            iOffset := this.iPos - oPart.iStart
+            iWanted := Min(piSize, oPart.iSize - iOffset)
+            iRead := 0
+            if !DllCall("SetFilePointerEx", "Ptr", oPart.hFile, "Int64", iOffset, "Ptr", 0, "UInt", 0)
+                || !DllCall("ReadFile", "Ptr", oPart.hFile, "Ptr", ppData + iDone, "UInt", iWanted, "UInt*", &iRead, "Ptr", 0) {
+                if ppDone
+                    NumPut("UInt", iDone, ppDone)
+                return 0x80004005
+            }
+            if !iRead
+                break
+            iDone += iRead, piSize -= iRead, this.iPos += iRead
+            if (iDone > 0)   ; one part per call is enough (a short read is allowed)
+                break
+        }
+        if ppDone
+            NumPut("UInt", iDone, ppDone)
+        return 0
+    }
+
+    fiSeek(piOffset, piOrigin, ppNewPos) {
+        iBase := piOrigin = 0 ? 0 : piOrigin = 1 ? this.iPos : this.iTotal
+        iNew := iBase + piOffset
+        if (iNew < 0)
+            return 0x80070083   ; HRESULT_FROM_WIN32(ERROR_NEGATIVE_SEEK)
+        this.iPos := iNew
+        if ppNewPos
+            NumPut("Int64", iNew, ppNewPos)
+        return 0
+    }
+
+    fiGetSize(ppSize) {
+        NumPut("Int64", this.iTotal, ppSize)
+        return 0
+    }
+
+    fClose() {
+        for oPart in this.aParts
+            DllCall("CloseHandle", "Ptr", oPart.hFile)
+        this.aParts := []
+        CCom.fFree(this)
+    }
+}
+
+; ---------------------------------------------------------------------------
+; COpenCallback — IArchiveOpenCallback + IArchiveOpenVolumeCallback + ICryptoGetTextPassword.
+class COpenCallback {
+    static foNew(psFolder, psFirstName, psPassword, plHasPassword) {
+        oCallback := COpenCallback()
+        oCallback.sFolder := psFolder, oCallback.sFirstName := psFirstName
+        oCallback.sPassword := psPassword, oCallback.lHasPassword := plHasPassword
+        oCallback.lAsked := false, oCallback.aStreams := []
+        CCom.fpCreate(oCallback, [{aIids: [C7z.sIidOpenCallback], aMethods: ["OpenSetTotal", "OpenSetCompleted"]}
+            , {aIids: [C7z.sIidOpenVolumeCallback], aMethods: ["VolProp", "VolStream"]}
+            , {aIids: [C7z.sIidPassword], aMethods: ["Password"]}])
+        return oCallback
+    }
+
+    fiVolumeProp(piPropId, ppVariant) {
+        NumPut("UShort", 0, ppVariant, 0)
+        if (piPropId = 4) {   ; kpidName: name of the volume being opened
+            NumPut("UShort", 8, ppVariant, 0)
+            NumPut("Ptr", DllCall("oleaut32\SysAllocString", "Str", this.sFirstName, "Ptr"), ppVariant, 8)
+        }
+        return 0
+    }
+
+    fiVolumeStream(ppName, ppStream) {
+        NumPut("Ptr", 0, ppStream)
+        sName := StrGet(ppName, "UTF-16")
+        sPath := InStr(sName, ":") || SubStr(sName, 1, 2) = "\\" ? sName : this.sFolder "\" sName
+        if (DllCall("GetFileAttributesW", "Str", fsLongPath(sPath), "UInt") = 0xFFFFFFFF)
+            return 1   ; S_FALSE: no such volume
+        sError := ""
+        oStream := CInStream.foOpen([sPath], &sError)
+        if !oStream
+            return 1
+        this.aStreams.Push(oStream)
+        NumPut("Ptr", oStream.pCom, ppStream)
+        return 0
+    }
+
+    fiPassword(ppPassword) {
+        this.lAsked := true
+        if !this.lHasPassword
+            return 0x80004004   ; E_ABORT: no password to offer
+        NumPut("Ptr", DllCall("oleaut32\SysAllocString", "Str", this.sPassword, "Ptr"), ppPassword)
+        return 0
+    }
+
+    fClose() {
+        for oStream in this.aStreams
+            oStream.fClose()
+        this.aStreams := []
+        CCom.fFree(this)
+    }
+}
+
+; ---------------------------------------------------------------------------
+; CExtractCallback — IArchiveExtractCallback + ICryptoGetTextPassword. Test mode records the result of each
+; item; hash mode feeds the chosen items to hashers (or collects one item's bytes) through COutStream.
+class CExtractCallback {
+    static foNew(psPassword, plHasPassword) {
+        oCallback := CExtractCallback()
+        oCallback.sPassword := psPassword, oCallback.lHasPassword := plHasPassword, oCallback.lAsked := false
+        oCallback.oResults := Map(), oCallback.iCurrent := -1, oCallback.oTargets := Map(), oCallback.aOutStreams := []
+        CCom.fpCreate(oCallback, [{aIids: [C7z.sIidExtractCallback, C7z.sIidProgress], aMethods: ["ExSetTotal", "ExSetCompleted", "ExGetStream", "ExPrepare", "ExResult"]}
+            , {aIids: [C7z.sIidPassword], aMethods: ["Password"]}])
+        return oCallback
+    }
+
+    ; piMode: 0 = extract, 1 = test, 2 = skip.
+    fiGetStream(piIndex, ppStream, piMode) {
+        this.iCurrent := piIndex
+        NumPut("Ptr", 0, ppStream)
+        if (piMode = 0 && this.oTargets.Has(piIndex)) {
+            oOut := COutStream.foNew(this.oTargets[piIndex])
+            this.aOutStreams.Push(oOut)
+            NumPut("Ptr", oOut.pCom, ppStream)
+        }
+        return 0
+    }
+
+    ; piResult: 0 OK, 1 unsupported method, 2 data error, 3 CRC error, 4 unavailable, 5 unexpected end,
+    ; 6 data after end, 7 not an archive, 8 headers error, 9 wrong password.
+    fiSetResult(piResult) {
+        this.oResults[this.iCurrent] := piResult
+        return 0
+    }
+
+    fiPassword(ppPassword) {
+        this.lAsked := true
+        if !this.lHasPassword
+            return 0x80004004
+        NumPut("Ptr", DllCall("oleaut32\SysAllocString", "Str", this.sPassword, "Ptr"), ppPassword)
+        return 0
+    }
+
+    fClose() {
+        for oOut in this.aOutStreams
+            CCom.fFree(oOut)
+        this.aOutStreams := []
+        CCom.fFree(this)
+    }
+}
+
+; COutStream — ISequentialOutStream that feeds a target {aHashers} or collects bytes {oCollect: {oData, iSize}}.
+class COutStream {
+    static foNew(poTarget) {
+        oOut := COutStream()
+        oOut.oTarget := poTarget
+        CCom.fpCreate(oOut, [{aIids: [C7z.sIidSequentialOut], aMethods: ["Write"]}])
+        return oOut
+    }
+
+    fiWrite(ppData, piSize, ppDone) {
+        oTarget := this.oTarget
+        if oTarget.HasOwnProp("aHashers") {
+            for oHasher in oTarget.aHashers
+                flHasherUpdate(oHasher, ppData, piSize)
+            oTarget.iBytes += piSize
+        } else {
+            oCollect := oTarget.oCollect
+            if (oCollect.iSize + piSize <= iMaxChecksumFileBytes) {
+                if (oCollect.oData.Size < oCollect.iSize + piSize)
+                    oCollect.oData.Size := Max(oCollect.iSize + piSize, oCollect.oData.Size * 2)
+                DllCall("RtlMoveMemory", "Ptr", oCollect.oData.Ptr + oCollect.iSize, "Ptr", ppData, "UPtr", piSize)
+                oCollect.iSize += piSize
+            }
+        }
+        if ppDone
+            NumPut("UInt", piSize, ppDone)
+        return 0
+    }
+}
+
+; ===========================================================================
+;  CNameRules — name helpers (subset of FileNameNormalizer 1.0.2)
+; ===========================================================================
+class CNameRules {
+    static oReservedBases := ""
+
+    ; Unicode normalization form C (composed). Returns psText unchanged when
+    ; Windows cannot normalize it (e.g. invalid UTF-16).
+    static fsNfc(psText) {
+        iSize := DllCall("Normaliz\NormalizeString", "Int", 1, "WStr", psText, "Int", -1, "Ptr", 0, "Int", 0, "Int")
+        loop 4 {
+            if iSize <= 0
+                return psText
+            oBuf := Buffer(iSize * 2, 0)
+            iResult := DllCall("Normaliz\NormalizeString", "Int", 1, "WStr", psText, "Int", -1, "Ptr", oBuf, "Int", iSize, "Int")
+            if iResult > 0
+                return StrGet(oBuf, "UTF-16")
+            if A_LastError != 122   ; ERROR_INSUFFICIENT_BUFFER
+                return psText
+            iSize := -iResult + 16  ; a negative result is the estimated size
+        }
+        return psText
+    }
+
+    ; The part of the name Windows compares with the reserved device names:
+    ; before the first dot, without trailing spaces.
+    static fsReservedBase(psName) {
+        iDot := InStr(psName, ".")
+        return RTrim(iDot ? SubStr(psName, 1, iDot - 1) : psName, " ")
+    }
+
+    static flIsReservedBase(psBase) {
+        if StrLen(psBase) < 3 || StrLen(psBase) > 7
+            return false
+        if !IsObject(CNameRules.oReservedBases) {
+            oSet := Map()
+            for sBase in ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"]
+                oSet[sBase] := true
+            loop 10
+                oSet["COM" (A_Index - 1)] := true, oSet["LPT" (A_Index - 1)] := true
+            CNameRules.oReservedBases := oSet
+        }
+        return CNameRules.oReservedBases.Has(StrUpper(psBase))
+    }
+
+}
+
+; ===========================================================================
+;  CFolderPicker — folder picker that starts at "This PC", expanded
+; ===========================================================================
+class CFolderPicker {
+    static sThisPcClsid := "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"   ; "This PC" shell folder
+    static iTries := 0, sThisPcName := ""
+
+    ; Shows the folder picker, modal to poOwner.
+    ;   psStart  - folder to start at; when empty or not an existing folder the
+    ;              picker starts at "This PC", expanded to show the drives.
+    ;   psPrompt - text shown in the picker.
+    ; Returns the chosen folder, or "" when cancelled.
+    static fsPick(poOwner, psStart, psPrompt) {
+        poOwner.Opt("+OwnDialogs")
+        sIgnoredError := ""
+        sStart := psStart = "" ? "" : fsNormalizeRoot(psStart, &sIgnoredError)
+        if sStart = "" {
+            sStart := CFolderPicker.sThisPcClsid
+            CFolderPicker.iTries := 0
+            SetTimer(CFolderPicker.foTimer(), 100)   ; runs while the picker is open
+        }
+        ; "*" = initial selection only: the tree root stays the Desktop
+        sChosen := DirSelect("*" sStart, 3, psPrompt)
+        CFolderPicker.fStopTimer()
+        return sChosen
+    }
+
+    ; Timer while the picker is open: once "This PC" is the selected tree item,
+    ; expands it so the drives show at once. Gives up after about 3 s.
+    static fExpandThisPc() {
+        if CFolderPicker.sThisPcName = ""
+            try CFolderPicker.sThisPcName := ComObject("Shell.Application").NameSpace(17).Title   ; 17 = ssfDRIVES (localized name)
+        if ++CFolderPicker.iTries > 30 {
+            CFolderPicker.fStopTimer()
+            return
+        }
+        hDialog := WinExist("ahk_class #32770 ahk_pid " DllCall("GetCurrentProcessId"))
+        if !hDialog
+            return
+        try hTree := ControlGetHwnd("SysTreeView321", hDialog)
+        catch
+            return
+        hItem := SendMessage(0x110A, 9, 0, hTree)   ; TVM_GETNEXTITEM, TVGN_CARET (selected item)
+        if !hItem || (CFolderPicker.sThisPcName != "" && CFolderPicker.fsTreeItemText(hTree, hItem) != CFolderPicker.sThisPcName)
+            return   ; the picker has not selected "This PC" yet
+        SendMessage(0x1102, 2, hItem, hTree)   ; TVM_EXPAND, TVE_EXPAND
+        SendMessage(0x1114, 0, hItem, hTree)   ; TVM_ENSUREVISIBLE
+        CFolderPicker.fStopTimer()
+    }
+
+    ; SetTimer needs the same function object to stop it: ObjBindMethod makes a
+    ; new one each time, so the timer is kept in a static variable.
+    static fStopTimer() => SetTimer(CFolderPicker.foTimer(), 0)
+
+    static foTimer() {
+        static oTimer := ObjBindMethod(CFolderPicker, "fExpandThisPc")
+        return oTimer
+    }
+
+    ; Text of a tree view item (the tree belongs to this process).
+    static fsTreeItemText(phTree, phItem) {
+        oItem := Buffer(16 + 6 * A_PtrSize, 0), oText := Buffer(2 * 260, 0)
+        NumPut("UInt", 0x11, oItem, 0)                          ; TVIF_TEXT | TVIF_HANDLE
+        NumPut("Ptr", phItem, oItem, A_PtrSize)                 ; hItem
+        NumPut("Ptr", oText.Ptr, oItem, 8 + 2 * A_PtrSize)      ; pszText
+        NumPut("Int", 260, oItem, 8 + 3 * A_PtrSize)            ; cchTextMax
+        if !SendMessage(0x113E, 0, oItem, phTree)               ; TVM_GETITEMW
+            return ""
+        return StrGet(NumGet(oItem, 8 + 2 * A_PtrSize, "Ptr"))
+    }
+}
+
+; ===========================================================================
+
+; ----------------------------------------------------------------------------- detailed log
+; "Detailed log": every step goes to ArchiveRepacker-debug.log, one FileAppend per line (nothing is lost
+; when the script crashes or freezes). Passwords are never written, only their length.
+fSetDebug(plOn) {
+    oApp.lDebug := !!plOn
+    if !oApp.lDebug
+        return
+    sDll := C7z.sDllPath != "" ? C7z.sDllPath " " fsFileVersion(C7z.sDllPath) : "-"
+    sExe := C7z.sExePath != "" ? C7z.sExePath " " fsFileVersion(C7z.sExePath) : "-"
+    fDebug("===== " sAppName " " fsScriptVersion() " | AutoHotkey " A_AhkVersion (A_PtrSize = 8 ? " 64-bit" : " 32-bit")
+        . " | Windows " A_OSVersion " | admin " A_IsAdmin " | main thread " oApp.iMainThread)
+    fDebug("7z.dll " sDll " | 7z.exe " sExe " | engine " oApp.sEngine)
+}
+
+; 7-Zip versions in the detailed log (at each scan and repack: the paths may be found after startup).
+fDebugVersions() {
+    if !oApp.lDebug
+        return
+    fDebug("7z.dll " (C7z.sDllPath != "" ? C7z.sDllPath " " fsFileVersion(C7z.sDllPath) : "-")
+        . " | 7z.exe " (C7z.sExePath != "" ? C7z.sExePath " " fsFileVersion(C7z.sExePath) : "-")
+        . " | script " fsScriptVersion())
+}
+
+fDebug(psText) {
+    if !oApp.lDebug
+        return
+    try FileAppend(FormatTime(, "HH:mm:ss") "." Format("{:03}", A_MSec) " [" DllCall("GetCurrentThreadId") "] " psText "`n", sDebugPath, "UTF-8")
+}
+
+; Callback trace: reads/writes are only counted; other calls are logged; any call from another thread
+; than the script's is logged (it is unsafe: that is the crash/freeze cause to look for).
+fDebugCallback(psMethod, paArgs) {
+    iThread := DllCall("GetCurrentThreadId")
+    if (iThread != oApp.iMainThread) {
+        oApp.iDebugForeign++
+        if (oApp.iDebugForeign <= 20)
+            fDebug("  !! callback " psMethod " from FOREIGN thread " iThread " (main " oApp.iMainThread ")")
+    }
+    if (psMethod = "fiRead" || psMethod = "fiWrite" || psMethod = "fiSeek") {
+        oApp.iDebugReads++
+        return
+    }
+    sArgs := ""
+    if (psMethod = "fiGetStream" || psMethod = "fiSetResult")
+        sArgs := " " paArgs[1] (paArgs.Length >= 3 ? " mode " paArgs[3] : "")
+    else if (psMethod = "fiVolumeStream") {
+        try sArgs := " " StrGet(paArgs[1], "UTF-16")
+    } else if (psMethod = "fiVolumeProp")
+        sArgs := " prop " paArgs[1]
+    fDebug("  callback " psMethod sArgs)
+}
+
+; Removes passwords from a 7z.exe command line for the log.
+fsMaskPasswords(psCommand) {
+    sMasked := ""
+    for sPart in StrSplit(psCommand, '" "')
+        sMasked .= (A_Index > 1 ? '" "' : "") (SubStr(sPart, 1, 2) = "-p" && sPart != "-p" ? "-p***" : sPart)
+    return sMasked
+}
+
+fsFileVersion(psPath) {
+    try return FileGetVersion(psPath)
+    return "?"
+}
+
+; Version from this file's header ("Version x.y.z").
+fsScriptVersion() => sAppVersion
