@@ -1,6 +1,6 @@
 # TimestampSync — contexto para continuar em uma nova sessão
 
-Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.17.0-20261127.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
+Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no app, no navegador ou no celular). Anexe junto o script atual, `TimestampSync-1.18.0-20261203.ahk`. Se o cliente aceitar, anexe também o `TimestampSync.ico`.
 
 > Instrução ao Claude: este documento resume uma sessão anterior longa. Continue o trabalho a partir daqui, respondendo em português do Brasil. O script anexado é a fonte da verdade: o cabeçalho dele lista todas as funcionalidades implementadas.
 
@@ -10,7 +10,7 @@ Cole este arquivo, ou anexe-o, no início de uma nova conversa com o Claude (no 
 
 Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele copia as datas de **modificação** e de **criação** dos arquivos de uma árvore de origem para uma árvore de destino com estrutura equivalente.
 
-- **Versão atual:** 1.17.0, de 2026-11-27 (`TimestampSync-1.17.0-20261127.ahk`).
+- **Versão atual:** 1.18.0, de 2026-12-03 (`TimestampSync-1.18.0-20261203.ahk`).
 - **Pasta do projeto no PC:** `D:\downloads\TimestampSync`, com uma cópia em `D:\desktop\TimestampSync`.
 - **Outros arquivos:**
   - todas as versões anteriores, da 1.7.1 em diante;
@@ -27,6 +27,12 @@ Script **AutoHotkey v2** com interface gráfica, chamado **TimestampSync**. Ele 
 - Na grade, cada linha tem uma caixa de marcação; as datas são aplicadas só às linhas marcadas. O botão "Alternar selecionadas" inverte a marcação das linhas selecionadas.
 - Caminhos longos são tratados com os prefixos `\\?\` e `\\?\UNC\`.
 - Opção de seguir symlinks e junctions (desligada por padrão). As datas são sempre gravadas no próprio link, nunca no alvo.
+
+**Filtros (1.18.0)**
+- Mesma sintaxe do ChecksumSidecars e do ArchiveRepacker: linha comum = inclusão, linha iniciada por `-` ou `!` = exclusão (exclusões prevalecem). Com alguma inclusão, só os itens que combinam são comparados/exportados; inclusão de pasta leva a pasta e todo o conteúdo.
+- Exclusões valem na varredura e de novo ao comparar/exportar; inclusões só ao comparar/exportar (sem nova varredura).
+- Listagens e estados antigos (só exclusões, sem prefixo) carregam as regras como linhas `-`.
+- `TimestampSync.ini` ao lado do script lembra só a última origem, o último destino e a caixa de filtros (pedido do Rafael: nada além disso).
 
 **Exclusões**
 - Por padrão de texto (pastas terminam com `\`), por seleção de arquivos ou pastas, e por revisão em árvore depois da varredura.
