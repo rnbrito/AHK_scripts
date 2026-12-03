@@ -32,6 +32,16 @@
 ;            link itself), after a confirmation that names the source folder;
 ;            enabled only while the source folder is reachable. "Export
 ;            results..." moved to the bottom strip (left) to make room.
+;            Undo listing: before every apply (either direction) the current
+;            dates of the checked items are read again and saved as a listing
+;            in TimestampSync_undo\ next to the script (fallback %TEMP%),
+;            TimestampSync_undo_<date>.tsv, marked "#undo". Loading it (button,
+;            drag and drop, command line) fills the destination with the tree
+;            that was changed and sets "Include folders", "Modified date" and
+;            "Created date" as they were, then explains how to restore and
+;            what to check (filters, size filter, fractions of a second).
+;            Comparing an undo listing with its own folder does not ask the
+;            "same folder" question.
 ;            New TimestampSync.ini next to the script: remembers the last
 ;            source, destination and filter box (only these; every other
 ;            option still starts at its default). Read at start, before the
@@ -302,6 +312,22 @@ oStrings := Map(
     "btnApply", ["3. Apply to checked (→ destination)", "3. Aplicar aos marcados (→ destino)"],
     "btnApplyRev", ["Apply in reverse (→ source)", "Aplicar inverso (→ origem)"],
     "confirmApplyRev", ["REVERSE: apply the destination's {} dates to {} item(s) of the SOURCE:`n`n{}`n`nSymlinks and junctions are changed on the link itself (the target is not touched).`n`nContinue?", "INVERSO: aplicar as datas de {} do destino em {} item(ns) da ORIGEM:`n`n{}`n`nSymlinks e junctions são alterados no próprio link (o alvo não é tocado).`n`nContinuar?"],
+    "undoSaved", ["`n`nUndo listing (original dates, load it to restore): {}", "`n`nListagem de undo (datas originais; carregue-a para restaurar): {}"],
+    "undoFailed", ["The undo listing could not be written ({}).`n`nApply anyway, without undo?", "Não foi possível gravar a listagem de undo ({}).`n`nAplicar mesmo assim, sem undo?"],
+    "undoLoaded", ["This is an UNDO listing, written on {} before applying dates: it holds the ORIGINAL dates of {} item(s) of:`n`n{}`n`n"
+        . "Set as they were when applying:`n• Destination: that same folder`n• Include folders: {}`n• Modified date: {}`n• Created date: {}`n`n"
+        . "To restore: 2. Compare, check the rows (`"Check dates ≠ only`") and 3. Apply.`n`n"
+        . "Check before comparing:`n• the filter box ({} rule(s) now) and the size filter still apply: clear them so no item is left out;`n"
+        . "• turn on `"Consider fractions of a second`" to restore sub-second differences too;`n"
+        . "• `"List items only in destination`" is not needed for a restore.",
+        "Esta é uma listagem de UNDO, gravada em {} antes de aplicar datas: ela guarda as datas ORIGINAIS de {} item(ns) de:`n`n{}`n`n"
+        . "Ajustado como estava ao aplicar:`n• Destino: essa mesma pasta`n• Incluir pastas: {}`n• Data de modificação: {}`n• Data de criação: {}`n`n"
+        . "Para restaurar: 2. Comparar, marcar as linhas (`"Marcar só datas ≠`") e 3. Aplicar.`n`n"
+        . "Confira antes de comparar:`n• a caixa de filtros ({} regra(s) agora) e o filtro de tamanho continuam valendo: limpe-os para nenhum item ficar de fora;`n"
+        . "• ligue `"Considerar frações de segundo`" para restaurar também diferenças abaixo de 1 s;`n"
+        . "• `"Listar itens só no destino`" não é necessário para restaurar."],
+    "optYes", ["yes", "sim"],
+    "optNo", ["no", "não"],
     "errSrcUnreachable", ["The source folder is not reachable: {}", "A pasta de origem não está acessível: {}"],
     "btnExportRes", ["Export results...", "Exportar resultado..."],
     "sbAdminPriv", ["Administrator: backup/restore privileges enabled.", "Administrador: privilégios de backup/restauração ativos."],
@@ -1673,9 +1699,21 @@ fLoadListingFile(psPath) {
         for sExclusionLine in StrSplit(oMeta.Get("exclude", ""), "|")
             if (Trim(sExclusionLine) != "")
                 fAddExclusionLine(Trim(sExclusionLine))
+    lUndo := oMeta.Get("undo", "") = "1"
+    if lUndo {   ; undo listing: destination = the tree that was changed; options as they were when applying
+        oUi.edDst.Value := oMeta.Get("root", "")
+        oUi.chkDirs.Value := Integer(oMeta.Get("undoDirs", 0))
+        oUi.chkMod.Value := Integer(oMeta.Get("undoModified", 1))
+        oUi.chkCre.Value := Integer(oMeta.Get("undoCreated", 0))
+    }
     fClearResults()
     fUpdateListingInfo()
+    fUpdateButtonStates()
     fSetStatus(fsLoc("listingLoaded", psPath, aEntries.Length, iInvalidCount ? fsLoc("invalidLines", iInvalidCount) : ""))
+    if lUndo
+        MsgBox(fsLoc("undoLoaded", oMeta.Get("date", "?"), aEntries.Length, oMeta.Get("root", "?")
+            , fsLoc(oUi.chkDirs.Value ? "optYes" : "optNo"), fsLoc(oUi.chkMod.Value ? "optYes" : "optNo"), fsLoc(oUi.chkCre.Value ? "optYes" : "optNo")
+            , faRuleLines().Length), fsLoc("appTitle"), "Iconi")
 }
 
 ; ----------------------------------------------------------------------------- filters
@@ -2187,7 +2225,9 @@ fDoCompare(*) {
         return
     }
     sSrcRoot := oApp.oMeta.Get("root", "")
-    if (sDstRoot = sSrcRoot && MsgBox(fsLoc("sameAsSource"), fsLoc("appTitle"), "YesNo Icon?") != "Yes")
+    ; an undo listing is compared with its own folder: no question then
+    if (sDstRoot = sSrcRoot && oApp.oMeta.Get("undo", "") != "1"
+        && MsgBox(fsLoc("sameAsSource"), fsLoc("appTitle"), "YesNo Icon?") != "Yes")
         return
     oOpts := foGetOptions()
     fClearResults()
@@ -3256,6 +3296,13 @@ fDoApply(plReverse) {
     if MsgBox(sConfirmText, fsLoc("appTitle"), "YesNo Icon? Default2") != "Yes"
         return
     oOpts := oApp.oOpts, sDstLong := fsLongPath(oApp.sDstRoot)
+    ; undo listing: the current dates of the items about to change, saved before anything is written
+    sUndoFile := ""
+    try sUndoFile := fsWriteUndoListing(aFileItems, aDirItems, plReverse ? sSrcRoot : oApp.sDstRoot, plReverse, lSetModified, lSetCreated, oOpts)
+    catch as oCaught {
+        if MsgBox(fsLoc("undoFailed", oCaught.Message), fsLoc("appTitle"), "YesNo Icon! Default2") != "Yes"
+            return
+    }
     iAppliedCount := 0, iStillDifferentCount := 0, iFailedCount := 0, iSkippedCount := 0, iProcessedCount := 0
     iHardlinkSkippedCount := 0
     oApp.lCancel := false, oApp.iLastTick := 0
@@ -3344,7 +3391,72 @@ fDoApply(plReverse) {
     sSummary := fsLoc("applySummary", oApp.lCancel ? fsLoc("canceledTag") : "", iAppliedCount, iStillDifferentCount, iFailedCount, iSkippedCount)
         . (iHardlinkSkippedCount ? fsLoc("applyHardlinkSkipped", iHardlinkSkippedCount) : "")
     fSetStatus(sSummary)
-    MsgBox(StrReplace(sSummary, "   ", "`n"), fsLoc("appTitle"), iFailedCount ? "Icon!" : "Iconi")
+    MsgBox(StrReplace(sSummary, "   ", "`n") (sUndoFile != "" ? fsLoc("undoSaved", sUndoFile) : ""), fsLoc("appTitle"), iFailedCount ? "Icon!" : "Iconi")
+}
+
+; Writes the undo listing of an apply: the dates the checked items have right now (read again, not taken
+; from the comparison), as a normal listing whose root is the tree about to change, plus "#undo" keys with
+; the options to set when it is loaded (fLoadListingFile). Entries go parents first (by depth). The file goes
+; to TimestampSync_undo\ next to the script, or to %TEMP% when that folder cannot be written. Returns the
+; file path, or "" when no item could be read; throws when the file cannot be written.
+;   paFileItems/paDirItems - checked items {iRow, oResult}; psRoot - root of the tree about to change;
+;   plReverse - true when the source is the one changed; plSetModified/plSetCreated - dates being applied;
+;   poOpts - comparison options (link following).
+fsWriteUndoListing(paFileItems, paDirItems, psRoot, plReverse, plSetModified, plSetCreated, poOpts) {
+    sRootLong := fsLongPath(psRoot)
+    oByDepth := Map(), iMaxDepth := 0, iCount := 0, lHasDirs := false
+    for aGroup in [paDirItems, paFileItems] {
+        for oItem in aGroup {
+            oResult := oItem.oResult
+            if (!oResult.oSrc || !oResult.oDst)
+                continue   ; not applied either
+            sRelPath := oResult.oSrc.sRel
+            sItemLong := sRootLong "\" sRelPath
+            oEntry := foQueryEntry(sItemLong, poOpts.lFollowFile)
+            if !oEntry.lExists
+                continue
+            if (oEntry.sKind = "F") {   ; dates from the file record (directory entries can be stale for hardlinks)
+                oFileInfo := foReadFileInfo(sItemLong)
+                if oFileInfo.lOk
+                    oEntry.tCreatedFiletime := oFileInfo.tCreatedFiletime, oEntry.tModifiedFiletime := oFileInfo.tModifiedFiletime
+            }
+            oEntry.sRel := sRelPath
+            lHasDirs := lHasDirs || flIsDirType(oEntry.sKind)
+            StrReplace(sRelPath, "\", , , &iDepth)
+            if !oByDepth.Has(iDepth)
+                oByDepth[iDepth] := []
+            oByDepth[iDepth].Push(oEntry), iMaxDepth := Max(iMaxDepth, iDepth), iCount++
+        }
+    }
+    if !iCount
+        return ""
+    aEntries := []
+    Loop iMaxDepth + 1
+        if oByDepth.Has(A_Index - 1)
+            for oEntry in oByDepth[A_Index - 1]
+                aEntries.Push(oEntry)
+    sStamp := FormatTime(, "yyyyMMdd_HHmmss")
+    sUndoDir := A_ScriptDir "\TimestampSync_undo"
+    try DirCreate(sUndoDir)
+    catch {
+        sUndoDir := A_Temp "\TimestampSync_undo"
+        DirCreate(sUndoDir)
+    }
+    sUndoFile := sUndoDir "\TimestampSync_undo_" sStamp ".tsv"
+    oMeta := Map("TimestampSync", 1, "root", psRoot, "date", FormatTime(, "yyyy-MM-dd HH:mm:ss")
+        , "computer", A_ComputerName, "followDirLinks", poOpts.lFollowDir, "followFileLinks", poOpts.lFollowFile
+        , "includeOnline", 1, "undo", 1, "undoDirection", plReverse ? "reverse" : "forward"
+        , "undoDirs", lHasDirs ? 1 : 0, "undoModified", plSetModified ? 1 : 0, "undoCreated", plSetCreated ? 1 : 0)
+    try fSaveListing(sUndoFile, aEntries, oMeta)
+    catch as oCaught {
+        if (InStr(sUndoDir, A_Temp) = 1)
+            throw oCaught
+        sUndoDir := A_Temp "\TimestampSync_undo"   ; script folder not writable: %TEMP%
+        DirCreate(sUndoDir)
+        sUndoFile := sUndoDir "\TimestampSync_undo_" sStamp ".tsv"
+        fSaveListing(sUndoFile, aEntries, oMeta)
+    }
+    return sUndoFile
 }
 
 ; Writes the created/modified dates to the destination item itself; links are changed on the link
