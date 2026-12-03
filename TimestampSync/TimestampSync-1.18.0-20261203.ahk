@@ -26,6 +26,12 @@
 ;            (\its folder\), for every SELECTED row (checked or not); the
 ;            same pattern with the opposite meaning is replaced. The new rules
 ;            apply at the next comparison.
+;            New "Apply in reverse (→ source)" button: writes the
+;            destination's dates of the checked items onto the SOURCE items
+;            (same options: chosen dates, hardlink mode, links changed on the
+;            link itself), after a confirmation that names the source folder;
+;            enabled only while the source folder is reachable. "Export
+;            results..." moved to the bottom strip (left) to make room.
 ;            New TimestampSync.ini next to the script: remembers the last
 ;            source, destination and filter box (only these; every other
 ;            option still starts at its default). Read at start, before the
@@ -293,7 +299,10 @@ oStrings := Map(
     "btnAll", ["Check all", "Marcar todos"],
     "btnNone", ["Uncheck all", "Desmarcar todos"],
     "btnDates", ["Check dates ≠ only", "Marcar só datas ≠"],
-    "btnApply", ["3. Apply timestamps to checked", "3. Aplicar timestamps aos marcados"],
+    "btnApply", ["3. Apply to checked (→ destination)", "3. Aplicar aos marcados (→ destino)"],
+    "btnApplyRev", ["Apply in reverse (→ source)", "Aplicar inverso (→ origem)"],
+    "confirmApplyRev", ["REVERSE: apply the destination's {} dates to {} item(s) of the SOURCE:`n`n{}`n`nSymlinks and junctions are changed on the link itself (the target is not touched).`n`nContinue?", "INVERSO: aplicar as datas de {} do destino em {} item(ns) da ORIGEM:`n`n{}`n`nSymlinks e junctions são alterados no próprio link (o alvo não é tocado).`n`nContinuar?"],
+    "errSrcUnreachable", ["The source folder is not reachable: {}", "A pasta de origem não está acessível: {}"],
     "btnExportRes", ["Export results...", "Exportar resultado..."],
     "sbAdminPriv", ["Administrator: backup/restore privileges enabled.", "Administrador: privilégios de backup/restauração ativos."],
     "sbAdminNoPriv", ["Administrator, but the backup/restore privileges could not be enabled.", "Administrador, mas não foi possível ativar os privilégios de backup/restauração."],
@@ -630,9 +639,10 @@ oUi.btnAll := foAddLocalized("Button", "x10 y470 w110 h28", "btnAll")
 oUi.btnNone := foAddLocalized("Button", "x+5 yp w120 h28", "btnNone")
 oUi.btnDates := foAddLocalized("Button", "x+5 yp w130 h28", "btnDates")
 oUi.btnToggle := foAddLocalized("Button", "x+5 yp w140 h28 Disabled", "btnToggle")   ; flips the checks of the selected rows
-oUi.btnApply := foAddLocalized("Button", "x+15 yp w260 h28", "btnApply")
+oUi.btnApply := foAddLocalized("Button", "x+15 yp w230 h28", "btnApply")
+oUi.btnApplyRev := foAddLocalized("Button", "x+5 yp w195 h28 Disabled", "btnApplyRev")   ; destination dates onto the source
 oUi.btnCancel := foAddLocalized("Button", "x+10 yp w90 h28 Disabled", "btnCancel")
-oUi.btnExportRes := foAddLocalized("Button", "x750 yp w150 h28", "btnExportRes")
+oUi.btnExportRes := foAddLocalized("Button", "x10 y502 w150 h26", "btnExportRes")   ; bottom strip, left
 ; bottom-right corner strip: "Restart as administrator" (red text: a button cannot have a text colour),
 ; then the language selector in the corner
 oMainWin.SetFont("s9 Bold cRed")
@@ -656,7 +666,8 @@ oUi.btnAll.OnEvent("Click", (*) => (oUi.lv.Modify(0, "Check"), fUpdateButtonStat
 oUi.btnNone.OnEvent("Click", (*) => (oUi.lv.Modify(0, "-Check"), fUpdateButtonStates()))
 oUi.btnDates.OnEvent("Click", (*) => (fMarkDates(), fUpdateButtonStates()))
 oUi.btnToggle.OnEvent("Click", fToggleSelectedChecks)
-oUi.btnApply.OnEvent("Click", fDoApply)
+oUi.btnApply.OnEvent("Click", (*) => fDoApply(false))
+oUi.btnApplyRev.OnEvent("Click", (*) => fDoApply(true))
 oUi.btnExportRes.OnEvent("Click", fDoExportResults)
 oUi.lv.OnEvent("ContextMenu", fResultContextMenu)
 oUi.lv.OnEvent("ColClick", fOnGridColumnClick)
@@ -860,9 +871,9 @@ fOnSize(poGuiObj, piMinMax, piWidth, piHeight) {
     iFootY := piHeight - 23 - 30               ; bottom strip, above the status bar
     iButtonY := iFootY - 36
     oUi.lv.Move(, , piWidth - 20, iButtonY - iGridTop - 6)
-    for oButton in [oUi.btnAll, oUi.btnNone, oUi.btnDates, oUi.btnToggle, oUi.btnApply, oUi.btnCancel]
+    for oButton in [oUi.btnAll, oUi.btnNone, oUi.btnDates, oUi.btnToggle, oUi.btnApply, oUi.btnApplyRev, oUi.btnCancel]
         oButton.Move(, iButtonY)
-    oUi.btnExportRes.Move(piWidth - 160, iButtonY)
+    oUi.btnExportRes.Move(10, iFootY - 2)
     oUi.ddlLang.Move(piWidth - 10 - 100, iFootY)
     oUi.btnAdmin.Move(piWidth - 10 - 100 - 6 - 230, iFootY)
     fLayoutStatusParts(piWidth)
@@ -1112,7 +1123,7 @@ fOnStatusClick(poControl, piPart) {
 fSetBusy(plBusy) {
     oApp.lBusy := plBusy
     for oControl in [oUi.edSrc, oUi.edDst, oUi.btnSrc, oUi.btnSwap, oUi.btnScan, oUi.btnLoad, oUi.btnExport, oUi.btnDst, oUi.btnCompare, oUi.btnAll, oUi.btnNone
-                  , oUi.btnDates, oUi.btnApply, oUi.btnExportRes, oUi.chkFollowDir, oUi.chkFollowFile, oUi.chkDirs
+                  , oUi.btnDates, oUi.btnApply, oUi.btnApplyRev, oUi.btnExportRes, oUi.chkFollowDir, oUi.chkFollowFile, oUi.chkDirs
                   , oUi.chkExtras, oUi.chkMissing, oUi.chkMod, oUi.chkCre, oUi.chkSubSecond, oUi.edTol, oUi.btnTolMinus, oUi.btnTolPlus, oUi.chkFat, oUi.edExcl, oUi.btnExclFiles, oUi.btnExclDir
                   , oUi.btnExclTree, oUi.btnExclHelp, oUi.chkOnline, oUi.chkContent, oUi.ddlHash, oUi.btnAdmin, oUi.ddlLang, oUi.ddlUnits, oUi.ddlNumbers, oUi.ddlHardlinks
                   , oUi.edMinSize, oUi.edMaxSize, oUi.btnMinUp, oUi.btnMinDown, oUi.btnMaxUp, oUi.btnMaxDown, oUi.btnToggle, oUi.btnSizeSwap]
@@ -1127,6 +1138,7 @@ fSetBusy(plBusy) {
 ;   Export  - there is a listing (scanned or loaded);
 ;   Compare - there is a listing, the destination field holds an existing folder and the size filter is valid;
 ;   Apply   - there is a comparison, at least one row is checked and at least one date kind is checked;
+;   Apply in reverse - same, and the source folder was reachable at the comparison;
 ;   also "+ Files..."/"+ Folder..." (valid source), "Review as tree..." (listing), "Export results..." (rows),
 ;   "Toggle selected" (selected rows), size "⇄" (exactly one size field filled).
 ; Does nothing while an operation runs (fSetBusy keeps everything disabled then) or while many rows are being
@@ -1140,6 +1152,7 @@ fUpdateButtonStates(*) {
     oUi.btnExport.Enabled := lHasListing
     oUi.btnCompare.Enabled := lHasListing && flIsExistingFolder(oUi.edDst.Value) && foReadSizeFilter().lOk
     oUi.btnApply.Enabled := oApp.aResults.Length > 0 && oUi.lv.GetNext(0, "C") > 0 && (oUi.chkMod.Value || oUi.chkCre.Value)
+    oUi.btnApplyRev.Enabled := oUi.btnApply.Enabled && IsObject(oApp.oCompareContext) && oApp.oCompareContext.lSrcReachable
     ; same rule for the helper buttons: exclusion pickers need the source, tree review a listing,
     ; results export a non-empty grid
     oUi.btnExclFiles.Enabled := lSourceIsFolder, oUi.btnExclDir.Enabled := lSourceIsFolder
@@ -3193,9 +3206,12 @@ fRestoreState(psStateFile) {
 }
 
 ; ----------------------------------------------------------------------------- 3. apply
-; "3. Apply timestamps to checked" button: writes the chosen dates to the checked destination items
+; "3. Apply to checked (→ destination)" button: writes the chosen dates to the checked destination items
 ; (files first, then folders), re-reads each item to confirm and updates the grid.
-fDoApply(*) {
+; "Apply in reverse (→ source)" button (plReverse true): the same, writing the destination's dates onto
+; the source items (the listing entries are updated with the dates read back).
+;   plReverse - false: source dates → destination; true: destination dates → source.
+fDoApply(plReverse) {
     oMainWin.Opt("+OwnDialogs")   ; dialogs opened here are modal to the main window
     if !oApp.aResults.Length {
         return
@@ -3216,14 +3232,26 @@ fDoApply(*) {
     if !iTotalItems {
         return
     }
+    sSrcRoot := oApp.oMeta.Get("root", "")
+    if (plReverse && (sSrcRoot = "" || DllCall("GetFileAttributesW", "Str", fsApiPath(sSrcRoot), "UInt") = 0xFFFFFFFF)) {
+        fSetStatus(fsLoc("errSrcUnreachable", sSrcRoot))
+        return
+    }
+    sSrcLong := plReverse ? fsLongPath(sSrcRoot) : ""
     ; hardlink option read now (it may have changed after the comparison): "apply", "skip" or "copy"
     sHardlinkMode := ["apply", "skip", "copy"][oUi.ddlHardlinks.Value]
     iMultiLinkCount := 0
-    for oItem in aFileItems
-        if (oItem.oResult.oDst && oItem.oResult.oDst.HasOwnProp("iLinks") && oItem.oResult.oDst.iLinks > 1)
+    for oItem in aFileItems {
+        if plReverse {   ; source link counts are not in the listing: read them now
+            if (oItem.oResult.oSrc && oItem.oResult.oDst && oItem.oResult.oSrc.sKind = "F"
+                && fiLinkCount(sSrcLong "\" oItem.oResult.oSrc.sRel) > 1)
+                iMultiLinkCount++
+        } else if (oItem.oResult.oDst && oItem.oResult.oDst.HasOwnProp("iLinks") && oItem.oResult.oDst.iLinks > 1)
             iMultiLinkCount++
+    }
     sWhichDates := fsLoc(lSetModified && lSetCreated ? "whatBoth" : lSetModified ? "whatMod" : "whatCre")
-    sConfirmText := fsLoc("confirmApply", sWhichDates, iTotalItems, oApp.sDstRoot)
+    sConfirmText := plReverse ? fsLoc("confirmApplyRev", sWhichDates, iTotalItems, sSrcRoot)
+        : fsLoc("confirmApply", sWhichDates, iTotalItems, oApp.sDstRoot)
         . (iMultiLinkCount ? fsLoc("confirmHardlinks", iMultiLinkCount, oUi.ddlHardlinks.Text) : "")
     if MsgBox(sConfirmText, fsLoc("appTitle"), "YesNo Icon? Default2") != "Yes"
         return
@@ -3246,10 +3274,13 @@ fDoApply(*) {
                     oUi.lv.Modify(iRow, "-Check")
                     continue
                 }
-                sTargetPath := sDstLong "\" oResult.oSrc.sRel
+                sTargetPath := (plReverse ? sSrcLong : sDstLong) "\" oResult.oSrc.sRel
                 sFailure := ""
                 ; files with several hardlinks share their dates with every other name: follow the option
-                iLinks := (oResult.oDst.sKind = "F" && oResult.oDst.HasOwnProp("iLinks")) ? oResult.oDst.iLinks : 1
+                if plReverse
+                    iLinks := oResult.oSrc.sKind = "F" ? fiLinkCount(sTargetPath) : 1
+                else
+                    iLinks := (oResult.oDst.sKind = "F" && oResult.oDst.HasOwnProp("iLinks")) ? oResult.oDst.iLinks : 1
                 if (iLinks > 1) {
                     oResult.iLinksAtApply := iLinks
                     if (sHardlinkMode = "skip") {
@@ -3274,7 +3305,7 @@ fDoApply(*) {
                         oResult.sHardlinkAction := "all"
                 }
                 if (sFailure = "")
-                    sFailure := fsSetTimes(sTargetPath, oResult.oSrc, lSetCreated, lSetModified)
+                    sFailure := fsSetTimes(sTargetPath, plReverse ? oResult.oDst : oResult.oSrc, lSetCreated, lSetModified)
                 if (sFailure != "") {
                     iFailedCount++
                     oResult.sApplyState := "fail", oResult.sApplyError := sFailure
@@ -3286,7 +3317,11 @@ fDoApply(*) {
                             oQuery.tCreatedFiletime := oFileInfo.tCreatedFiletime, oQuery.tModifiedFiletime := oFileInfo.tModifiedFiletime
                             , oQuery.iLinks := oFileInfo.iLinks
                     }
-                    oResult.oDst := oQuery.lExists ? oQuery : "", oResult.iDstErr := oQuery.iErr
+                    if plReverse {   ; the listing entry gets the dates read back (same object as in oApp.aList)
+                        if oQuery.lExists
+                            oResult.oSrc.tCreatedFiletime := oQuery.tCreatedFiletime, oResult.oSrc.tModifiedFiletime := oQuery.tModifiedFiletime
+                    } else
+                        oResult.oDst := oQuery.lExists ? oQuery : "", oResult.iDstErr := oQuery.iErr
                     oResult.sApplyState := ""
                     fEvaluate(oResult, oOpts)
                     oDstEntry := oResult.oDst
