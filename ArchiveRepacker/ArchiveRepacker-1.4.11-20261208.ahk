@@ -26,8 +26,11 @@
 ;           password box when the built-in presumed list already holds it
 ;           (it is tried anyway; the source column says "File name").
 ;           Rename: F2 or "Rename…" in the grid's context menu renames the one
-;           selected file (hidden with several rows selected; volume sets
-;           refused). Its single-file sidecars are renamed along and every
+;           selected file (hidden with several rows selected). A volume set is
+;           renamed as a whole: the name typed for the first volume keeps its
+;           ending (.7z.001, .part1.rar…), every part, its sidecars, the set
+;           sidecar and the joined name.7z sidecar follow (parts go back if one
+;           fails; hard links of parts are not renamed). Its single-file sidecars are renamed along and every
 ;           checksum file of the folder that names it is rewritten with the new
 ;           name (hash and dates kept). When the file has other hard links
 ;           (same name or not), it asks whether they get the new name too.
@@ -800,7 +803,9 @@ oStrings := Map(
     "errNameEnd", ["A name cannot end with a dot or a space.", "Um nome não pode terminar com ponto ou espaço."],
     "errNameReserved", ["{} is a name reserved by Windows.", "{} é um nome reservado do Windows."],
     "errRenameExists", ["{} already exists.", "{} já existe."],
-    "errRenameVolumes", ["Volume sets (.part1.rar, .7z.001…) cannot be renamed here.", "Conjuntos de volumes (.part1.rar, .7z.001…) não podem ser renomeados aqui."],
+    "errRenameVolumes", ["The parts of this volume set do not share one base name: rename them in Explorer.", "As partes deste conjunto de volumes não têm o mesmo nome base: renomeie-as no Explorer."],
+    "errRenameEnding", ["Keep the volume ending {} at the end of the name (all the parts are renamed together).", "Mantenha a terminação de volume {} no fim do nome (todas as partes são renomeadas juntas)."],
+    "sbRenamedSet", ["{} volumes renamed to {}…", "{} volumes renomeados para {}…"],
     "errRenameGone", ["The file is no longer there:`n{}", "O arquivo não está mais lá:`n{}"],
     "errRename", ["{} could not be renamed to {}:`n{}", "Não foi possível renomear {} para {}:`n{}"],
     "noteSidecarNotRenamed", ["sidecar {} not renamed ({})", "sidecar {} não renomeado ({})"],
@@ -5414,7 +5419,7 @@ fRenameSelected(*) {
     oRow := foRowAt(oUi.lv.GetNext(0))
     oMainWin.Opt("+OwnDialogs")
     if (oRow.aParts.Length > 1) {
-        MsgBox(fsLoc("errRenameVolumes"), fsLoc("appTitle"), "Icon!")
+        fRenameVolumeSet(oRow)
         return
     }
     sOldPath := oRow.sPath, sOldName := fsFileName(sOldPath)
@@ -5467,6 +5472,80 @@ fRenameSelected(*) {
         , "renamed", fsJoinArray(aNotes, " | "))
     fSetStatus(fsLoc(aRenamedLinks.Length ? "sbRenamedLinks" : "sbRenamed", sNewName, aRenamedLinks.Length)
         (aNotes.Length ? " — " fsJoinArray(aNotes, " | ") : ""))
+    if aNotes.Length
+        MsgBox(fsLoc("noteRenameProblems", fsJoinArray(aNotes, "`n")), fsLoc("appTitle"), "Icon!")
+}
+
+; Renames a whole volume set (Rafael, 2026-12-08): the new name is typed for the first volume and keeps
+; its volume ending (.7z.001, .part1.rar, .rar, .zip); every part gets the new base name, with its own
+; sidecars, and the set sidecar (name.7z.000.<ext>, name.rar.<ext>) and the joined name.7z sidecar follow,
+; their lines rewritten. When a part cannot be renamed, the parts already renamed go back. Hard links of
+; the parts are not renamed.
+;   poRow - row of a volume set.
+fRenameVolumeSet(poRow) {
+    sOldName := fsFileName(poRow.sPath)
+    sOldBase := fsArchiveBaseName(sOldName), sEnding := SubStr(sOldName, StrLen(sOldBase) + 1)
+    for sPart in poRow.aParts
+        if (SubStr(fsFileName(sPart), 1, StrLen(sOldBase)) != sOldBase) {   ; a part that does not share the base name
+            MsgBox(fsLoc("errRenameVolumes"), fsLoc("appTitle"), "Icon!")
+            return
+        }
+    loop {
+        sNewName := fsAskNewName(sOldName)
+        if (sNewName == "" || sNewName == sOldName)
+            return
+        if (StrLen(sNewName) > StrLen(sEnding) && SubStr(sNewName, -StrLen(sEnding)) = sEnding)
+            break
+        MsgBox(fsLoc("errRenameEnding", sEnding), fsLoc("appTitle"), "Icon!")
+    }
+    sNewBase := SubStr(sNewName, 1, StrLen(sNewName) - StrLen(sEnding))
+    sOldSetBase := fsFileName(fsVolumeSetSumBase(poRow))
+    sOldJoined := poRow.sKind = "7zsplit" ? fsJoinedSplitName(poRow) : ""
+    aNotes := [], aDone := [], aNewParts := []
+    for sPart in poRow.aParts {
+        sNewPartName := sNewBase SubStr(fsFileName(sPart), StrLen(sOldBase) + 1)
+        if ((sError := fsRenameWithSums(sPart, sNewPartName, aNotes)) != "") {
+            ; back: the parts already renamed get their old names again
+            for oDone in aDone
+                fsRenameWithSums(oDone.sNew, fsFileName(oDone.sOld), [])
+            MsgBox(fsLoc("errRename", fsFileName(sPart), sNewPartName, sError), fsLoc("appTitle"), "Iconx")
+            return
+        }
+        sNewPart := poRow.sFolder "\" sNewPartName
+        aDone.Push({sOld: sPart, sNew: sNewPart}), aNewParts.Push(sNewPart)
+    }
+    ; set sidecar and joined-name sidecar (they belong to no single part)
+    aSetNames := [sOldSetBase]
+    if (sOldJoined != "")
+        aSetNames.Push(sOldJoined)
+    for sSetName in aSetNames {
+        if (sSetName = sOldName)   ; old .rar/.zip sets: the first part's own sidecar, already renamed
+            continue
+        sNewSetName := sNewBase SubStr(sSetName, StrLen(sOldBase) + 1)
+        for sExtension in oExtensionAlgorithms {
+            sOldSidecar := poRow.sFolder "\" sSetName "." sExtension
+            if !FileExist(fsLongPath(sOldSidecar))
+                continue
+            sNewSidecar := poRow.sFolder "\" sNewSetName "." sExtension
+            if oApp.oSumCache.Has(sOldSidecar)
+                oApp.oSumCache.Delete(sOldSidecar)
+            if (DllCall("GetFileAttributesW", "Str", fsLongPath(sNewSidecar), "UInt") != 0xFFFFFFFF && !(sSetName = sNewSetName))
+                aNotes.Push(fsLoc("noteSidecarNotRenamed", fsFileName(sOldSidecar), fsLoc("errRenameExists", fsFileName(sNewSidecar))))
+            else if !DllCall("MoveFileExW", "Str", fsLongPath(sOldSidecar), "Str", fsLongPath(sNewSidecar), "UInt", 0)
+                aNotes.Push(fsLoc("noteSidecarNotRenamed", fsFileName(sOldSidecar), OSError(A_LastError).Message))
+        }
+    }
+    if (sOldJoined != "") {   ; the whole name.7z line inside the checksum files
+        sNewJoined := sNewBase SubStr(sOldJoined, StrLen(sOldBase) + 1)
+        for sSumPath in faFolderChecksumFiles(poRow.sFolder)
+            if ((sError := fsReplaceListLine(sSumPath, sOldJoined, sNewJoined, "")) != "")
+                aNotes.Push(fsFileName(sSumPath) ": " sError)
+    }
+    sOldPath := poRow.sPath
+    fRenamedRow(poRow, poRow.sFolder "\" sNewName, aNewParts)   ; the first volume (row path) got the typed name
+    fAppendLog(sOldPath, poRow.sPath, poRow.sType, poRow.iSize, poRow.iSize, poRow.iUnpacked, poRow.sPassword != "", false
+        , "renamed", fsJoinArray(aNotes, " | "))
+    fSetStatus(fsLoc("sbRenamedSet", aNewParts.Length, sNewName) (aNotes.Length ? " — " fsJoinArray(aNotes, " | ") : ""))
     if aNotes.Length
         MsgBox(fsLoc("noteRenameProblems", fsJoinArray(aNotes, "`n")), fsLoc("appTitle"), "Icon!")
 }
@@ -5566,13 +5645,14 @@ fsRenameWithSums(psOldPath, psNewName, paNotes) {
 
 ; Updates a row after its file was renamed: path, checksum files (check results kept), the password
 ; found in the name, the Windows duplicate flags. Then redraws it.
-;   poRow - row; psNewPath - new full path.
-fRenamedRow(poRow, psNewPath) {
+;   poRow - row; psNewPath - new full path; paNewParts - new paths of all the volumes (sets), or "".
+fRenamedRow(poRow, psNewPath, paNewParts := "") {
     sOldName := fsFileName(poRow.sPath), sNewName := fsFileName(psNewPath)
     oChecks := Map()
     for oSum in poRow.aSums
         oChecks[oSum.sAlgorithm (oSum.lSingle ? "|1" : "|0")] := oSum.sCheck
-    poRow.sPath := psNewPath, poRow.aParts := [psNewPath]
+    poRow.sPath := psNewPath
+    poRow.aParts := IsObject(paNewParts) ? paNewParts : [psNewPath]
     poRow.aChecksumFiles := faFolderChecksumFiles(poRow.sFolder)
     fFindSums(poRow)
     for oSum in poRow.aSums
