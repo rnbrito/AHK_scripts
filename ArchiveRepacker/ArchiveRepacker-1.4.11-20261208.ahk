@@ -25,6 +25,12 @@
 ;    1.4.11: a password found in a file name is no longer added to the
 ;           password box when the built-in presumed list already holds it
 ;           (it is tried anyway; the source column says "File name").
+;           Rename: F2 or "Rename…" in the grid's context menu renames the one
+;           selected file (hidden with several rows selected; volume sets
+;           refused). Its single-file sidecars are renamed along and every
+;           checksum file of the folder that names it is rewritten with the new
+;           name (hash and dates kept). Other hard links with the same name are
+;           renamed the same way, with their sidecars.
 ;    1.4.10: the "Checksum sidecar…" button also gives the other hard links of
 ;           each file a sidecar (same hash, naming the link's own file name,
 ;           same creation and modified dates); a link that already has one of
@@ -763,6 +769,22 @@ oStrings := Map(
     "ctxCopyPath", ["Copy path", "Copiar caminho"],
     "ctxCopyPassword", ["Copy password", "Copiar senha"],
     "ctxShow", ["Show in Explorer", "Mostrar no Explorer"],
+    "ctxRename", ["Rename…`tF2", "Renomear…`tF2"],
+    "dlgRenameTitle", ["Rename", "Renomear"],
+    "dlgRenameText", ["New name (its checksum sidecars and the hard links with the same name follow):"
+        , "Novo nome (os sidecars de checksum e os hard links com o mesmo nome acompanham):"],
+    "errNameEmpty", ["Type a name.", "Digite um nome."],
+    "errNameChar", ["Windows does not accept {} in a name.", "O Windows não aceita {} em um nome."],
+    "errNameEnd", ["A name cannot end with a dot or a space.", "Um nome não pode terminar com ponto ou espaço."],
+    "errNameReserved", ["{} is a name reserved by Windows.", "{} é um nome reservado do Windows."],
+    "errRenameExists", ["{} already exists.", "{} já existe."],
+    "errRenameVolumes", ["Volume sets (.part1.rar, .7z.001…) cannot be renamed here.", "Conjuntos de volumes (.part1.rar, .7z.001…) não podem ser renomeados aqui."],
+    "errRenameGone", ["The file is no longer there:`n{}", "O arquivo não está mais lá:`n{}"],
+    "errRename", ["{} could not be renamed to {}:`n{}", "Não foi possível renomear {} para {}:`n{}"],
+    "noteSidecarNotRenamed", ["sidecar {} not renamed ({})", "sidecar {} não renomeado ({})"],
+    "noteRenameProblems", ["Renamed, with problems:`n`n{}", "Renomeado, com problemas:`n`n{}"],
+    "sbRenamed", ["Renamed to {}.", "Renomeado para {}."],
+    "sbRenamedLinks", ["Renamed to {} (also {} hard link(s) with the same name).", "Renomeado para {} (também {} hard link(s) com o mesmo nome)."],
 
     "stOk", ["OK", "OK"],
     "stPending", ["Password not found", "Senha não encontrada"],
@@ -3470,6 +3492,10 @@ fGridContextMenu(poListView, piRow, plIsRightClick, piPosX, piPosY) {
         oContextMenu.Add(fsLoc("ctxToggle", iSelected), fToggleSelectedChecks)
         oContextMenu.Add()
     }
+    if (iSelected = 1) {   ; rename: one file at a time
+        oContextMenu.Add(fsLoc("ctxRename"), fRenameSelected)
+        oContextMenu.Add()
+    }
     oContextMenu.Add(fsLoc("ctxCopyPath"), (*) => A_Clipboard := oRow.sPath)
     if (oRow.sPassword != "")
         oContextMenu.Add(fsLoc("ctxCopyPassword"), (*) => A_Clipboard := oRow.sPassword)
@@ -3726,7 +3752,8 @@ fsListLine(poEntry, psName, psHash) {
 
 ; Replaces, in a checksum list, the line of an old file by the line of the new one (other lines kept as
 ; they are; the list keeps its modified date). Returns "" or an error message.
-;   psListPath - list path; psOldName - name in the list; psNewName - new name; psHash - new hash.
+;   psListPath - list path; psOldName - name in the list; psNewName - new name; psHash - new hash
+;   ("" = keep the entry's hash: the file was only renamed).
 fsReplaceListLine(psListPath, psOldName, psNewName, psHash) {
     oInfo := foQueryFile(psListPath)
     sError := ""
@@ -3742,7 +3769,7 @@ fsReplaceListLine(psListPath, psOldName, psNewName, psHash) {
         if (sTrimmed != "" && !InStr(";#", SubStr(sTrimmed, 1, 1))) {
             oEntry := foParseChecksumLine(LTrim(sLine), sTrimmed, lSfvFirst)
             if (oEntry && oEntry.sStyle != "bare" && fsSumEntryName(oEntry.sName) = psOldName)
-                sLine := fsListLine(oEntry, psNewName, psHash), lReplaced := true
+                sLine := fsListLine(oEntry, psNewName, psHash != "" ? psHash : oEntry.sHash), lReplaced := true
         }
         sNewText .= (A_Index > 1 ? sNewline : "") sLine
     }
@@ -3757,8 +3784,9 @@ fsReplaceListLine(psListPath, psOldName, psNewName, psHash) {
         return sError
     }
     if oInfo.lExists
-        fsSetModifiedTime(fsLongPath(psListPath), oInfo.tModifiedFiletime)
-    oApp.oSumCache.Delete(psListPath)
+        fsSetTimes(psListPath, oInfo.tCreatedFiletime, oInfo.tModifiedFiletime)   ; the list keeps its dates
+    if oApp.oSumCache.Has(psListPath)
+        oApp.oSumCache.Delete(psListPath)
     return ""
 }
 
@@ -5089,6 +5117,11 @@ fDeleteDuplicates(*) {
 ; 2) checks every selected row, 3) unchecks them. A new selection starts again at 1. With one row
 ; selected, Space keeps its normal behaviour.
 fOnGridKeyDown(pwParam, plParam, piMsg, phWnd) {
+    if (phWnd = oUi.lv.Hwnd && pwParam = 0x71) {   ; F2: rename the one selected file (after this message)
+        if (!oApp.lBusy && oUi.lv.GetCount("Selected") = 1)
+            SetTimer(fRenameSelected, -1)
+        return 0
+    }
     if (phWnd != oUi.lv.Hwnd || pwParam != 0x20 || oApp.lBusy || oUi.lv.GetCount("Selected") < 2)
         return
     oApp.iSpaceStage := Mod(oApp.iSpaceStage, 3) + 1
@@ -5104,6 +5137,198 @@ fOnGridKeyDown(pwParam, plParam, piMsg, phWnd) {
     oApp.lBulkCheck := false
     fUpdateButtonStates()
     return 0
+}
+
+; ----------------------------------------------------------------------------- rename (F2 / context menu)
+; F2 or "Rename…" in the context menu: renames the one selected file (Rafael, 2026-12-08). Only with a
+; single row selected; volume sets are not renamed here. Its single-file sidecars (<name>.<ext>) are
+; renamed along, and every checksum file of the folder that names the file is rewritten with the new
+; name (hashes kept; sidecars keep their creation and modified dates). Other hard links that carry the
+; same file name are renamed the same way, with their sidecars; links with other names are left alone.
+fRenameSelected(*) {
+    if (oApp.lBusy || oUi.lv.GetCount("Selected") != 1)
+        return
+    oRow := foRowAt(oUi.lv.GetNext(0))
+    oMainWin.Opt("+OwnDialogs")
+    if (oRow.aParts.Length > 1) {
+        MsgBox(fsLoc("errRenameVolumes"), fsLoc("appTitle"), "Icon!")
+        return
+    }
+    sOldPath := oRow.sPath, sOldName := fsFileName(sOldPath)
+    if !foQueryFile(sOldPath).lExists {
+        MsgBox(fsLoc("errRenameGone", sOldPath), fsLoc("appTitle"), "Iconx")
+        return
+    }
+    sNewName := fsAskNewName(sOldName)
+    if (sNewName == "" || sNewName == sOldName)
+        return
+    sNewPath := oRow.sFolder "\" sNewName
+    ; the other names of the same file that carry the same name, read before renaming
+    aLinks := []
+    if (oRow.iLinks > 1)
+        for sLink in faHardLinkPaths(sOldPath)
+            if (sLink != sOldPath && fsFileName(sLink) = sOldName)
+                aLinks.Push(sLink)
+    aNotes := []
+    if ((sError := fsRenameWithSums(sOldPath, sNewName, aNotes)) != "") {
+        MsgBox(fsLoc("errRename", sOldName, sNewName, sError), fsLoc("appTitle"), "Iconx")
+        return
+    }
+    aRenamedLinks := []
+    for sLink in aLinks {
+        if ((sError := fsRenameWithSums(sLink, sNewName, aNotes)) != "")
+            aNotes.Push(sLink ": " sError)
+        else
+            aRenamedLinks.Push(sLink)
+    }
+    fRenamedRow(oRow, sNewPath)
+    ; rows of the grid that show a renamed link
+    for sLink in aRenamedLinks
+        for oOther in oApp.aRows
+            if (!oOther.lRemoved && oOther.sPath = sLink)
+                fRenamedRow(oOther, fsParentPath(sLink) "\" sNewName)
+    fAppendLog(sOldPath, sNewPath, oRow.sType, oRow.iSize, oRow.iSize, oRow.iUnpacked, oRow.sPassword != "", false
+        , "renamed", fsJoinArray(aNotes, " | "))
+    fSetStatus(fsLoc(aRenamedLinks.Length ? "sbRenamedLinks" : "sbRenamed", sNewName, aRenamedLinks.Length)
+        (aNotes.Length ? " — " fsJoinArray(aNotes, " | ") : ""))
+    if aNotes.Length
+        MsgBox(fsLoc("noteRenameProblems", fsJoinArray(aNotes, "`n")), fsLoc("appTitle"), "Icon!")
+}
+
+; Small window asking for the new name (the part before the extension selected, like Explorer).
+; Returns the new name, or "" when cancelled.
+;   psOldName - current file name.
+fsAskNewName(psOldName) {
+    oDialog := Gui("+Owner" oMainWin.Hwnd " -MinimizeBox", fsLoc("dlgRenameTitle"))
+    oDialog.SetFont("s9", "Segoe UI")
+    oDialog.AddText("x12 y12 w560", fsLoc("dlgRenameText"))
+    oEdit := oDialog.AddEdit("x12 y+6 w560 r1 -Wrap", psOldName)
+    oNote := oDialog.AddText("x12 y+6 w560 cRed", "")
+    oOk := oDialog.AddButton("x392 y+6 w88 h26 Default", fsLoc("dlgOk"))
+    oCancel := oDialog.AddButton("x+4 yp w88 h26", fsLoc("dlgCancel"))
+    oState := {sName: ""}
+    oOk.OnEvent("Click", fAccept)
+    oCancel.OnEvent("Click", (*) => oDialog.Destroy())
+    oDialog.OnEvent("Escape", (*) => oDialog.Destroy())
+    hDialog := oDialog.Hwnd
+    oMainWin.Opt("+Disabled")
+    oDialog.Show("AutoSize")
+    ; select the name without its extension(s) (archive extensions as a whole, e.g. ".part1.rar")
+    iSelect := StrLen(fsArchiveBaseName(psOldName))
+    if (iSelect = StrLen(psOldName) && (iDot := InStr(psOldName, ".", , -1)) > 1)
+        iSelect := iDot - 1
+    oEdit.Focus()
+    SendMessage(0xB1, 0, iSelect, oEdit)   ; EM_SETSEL
+    WinWaitClose("ahk_id " hDialog)
+    oMainWin.Opt("-Disabled")
+    WinActivate("ahk_id " oMainWin.Hwnd)
+    return oState.sName
+
+    fAccept(*) {
+        sName := Trim(oEdit.Value, " `t")
+        if ((sProblem := fsNameProblem(sName)) != "") {
+            oNote.Value := sProblem
+            return
+        }
+        oState.sName := sName
+        oDialog.Destroy()
+    }
+}
+
+; Why a typed file name cannot be used on Windows ("" = it can). No RegEx (PCRE -10 safe).
+;   psName - file name.
+fsNameProblem(psName) {
+    if (psName = "")
+        return fsLoc("errNameEmpty")
+    Loop Parse psName {
+        if (InStr('\/:*?"<>|', A_LoopField) || Ord(A_LoopField) < 32)
+            return fsLoc("errNameChar", A_LoopField = "`t" ? "Tab" : A_LoopField)
+    }
+    if (SubStr(psName, -1) = "." || SubStr(psName, -1) = " ")
+        return fsLoc("errNameEnd")
+    sStem := (iDot := InStr(psName, ".")) ? SubStr(psName, 1, iDot - 1) : psName
+    sStem := RTrim(sStem, " ")
+    for sReserved in ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9"
+            , "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"]
+        if (sStem = sReserved)
+            return fsLoc("errNameReserved", sReserved)
+    return ""
+}
+
+; Renames one file and its single-file sidecars, then rewrites the name in every checksum file of the
+; folder that names it (hash kept, dates kept). Returns "" or the error of the file itself; problems with
+; sidecars go to paNotes.
+;   psOldPath - full path; psNewName - new file name (same folder); paNotes - output: notes.
+fsRenameWithSums(psOldPath, psNewName, paNotes) {
+    sFolder := fsParentPath(psOldPath), sOldName := fsFileName(psOldPath)
+    sNewPath := sFolder "\" psNewName
+    lCaseOnly := sOldName = psNewName   ; same name except letter case: same file, rename allowed
+    if (!lCaseOnly && DllCall("GetFileAttributesW", "Str", fsLongPath(sNewPath), "UInt") != 0xFFFFFFFF)
+        return fsLoc("errRenameExists", psNewName)
+    if !DllCall("MoveFileExW", "Str", fsLongPath(psOldPath), "Str", fsLongPath(sNewPath), "UInt", 0)
+        return OSError(A_LastError).Message
+    ; single-file sidecars: <old name>.<ext> -> <new name>.<ext>
+    for sExtension in oExtensionAlgorithms {
+        sOldSidecar := psOldPath "." sExtension, sNewSidecar := sNewPath "." sExtension
+        if !FileExist(fsLongPath(sOldSidecar))
+            continue
+        if oApp.oSumCache.Has(sOldSidecar)
+            oApp.oSumCache.Delete(sOldSidecar)
+        if (!lCaseOnly && DllCall("GetFileAttributesW", "Str", fsLongPath(sNewSidecar), "UInt") != 0xFFFFFFFF) {
+            paNotes.Push(fsLoc("noteSidecarNotRenamed", fsFileName(sOldSidecar), fsLoc("errRenameExists", fsFileName(sNewSidecar))))
+            continue
+        }
+        if !DllCall("MoveFileExW", "Str", fsLongPath(sOldSidecar), "Str", fsLongPath(sNewSidecar), "UInt", 0)
+            paNotes.Push(fsLoc("noteSidecarNotRenamed", fsFileName(sOldSidecar), OSError(A_LastError).Message))
+    }
+    ; the name inside the checksum files of the folder (renamed sidecars and lists)
+    for sSumPath in faFolderChecksumFiles(sFolder)
+        if ((sError := fsReplaceListLine(sSumPath, sOldName, psNewName, "")) != "")
+            paNotes.Push(fsFileName(sSumPath) ": " sError)
+    return ""
+}
+
+; Updates a row after its file was renamed: path, checksum files (check results kept), the password
+; found in the name, the Windows duplicate flags. Then redraws it.
+;   poRow - row; psNewPath - new full path.
+fRenamedRow(poRow, psNewPath) {
+    sOldName := fsFileName(poRow.sPath), sNewName := fsFileName(psNewPath)
+    oChecks := Map()
+    for oSum in poRow.aSums
+        oChecks[oSum.sAlgorithm (oSum.lSingle ? "|1" : "|0")] := oSum.sCheck
+    poRow.sPath := psNewPath, poRow.aParts := [psNewPath]
+    poRow.aChecksumFiles := faFolderChecksumFiles(poRow.sFolder)
+    fFindSums(poRow)
+    for oSum in poRow.aSums
+        oSum.sCheck := oChecks.Get(oSum.sAlgorithm (oSum.lSingle ? "|1" : "|0"), "")
+    ; password that came from the name: still in the new name, or kept in the list from now on
+    if (poRow.sPassword != "" && InStr(poRow.sPwdSource, "srcName")) {
+        poRow.sNameSuffix := ""
+        for oCandidate in faNamePasswords(fsArchiveBaseName(sNewName))
+            if (oCandidate.sPassword == poRow.sPassword) {
+                poRow.sNameSuffix := oCandidate.sStripped
+                break
+            }
+        if (poRow.sNameSuffix = "") {
+            flAddPassword(poRow.sPassword)
+            poRow.sPwdSource := flIsPresumed(poRow.sPassword) ? "srcPresumed" : "srcList"
+        }
+    }
+    ; Windows duplicates: this name, and the rows that named the old one as their original
+    if (poRow.sDuplicateOf != "" && fsWindowsDuplicateOf(sNewName) != poRow.sDuplicateOf)
+        poRow.sDuplicateOf := "", poRow.lDuplicateSameFile := false
+    for oOther in oApp.aRows
+        if (oOther != poRow && oOther.sDuplicateOf = sOldName && oOther.sFolder = poRow.sFolder)
+            oOther.sDuplicateOf := "", oOther.lDuplicateSameFile := false, fUpdateGridRow(oOther)
+    fUpdateGridRow(poRow)
+}
+
+; Tells whether the built-in presumed list holds a password (case-sensitive).
+flIsPresumed(psPassword) {
+    for sPassword in faPresumedPasswords()
+        if (sPassword == psPassword)
+            return true
+    return false
 }
 
 ; ----------------------------------------------------------------------------- original: recycle / move / delete
