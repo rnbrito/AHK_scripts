@@ -31,6 +31,11 @@
 ;           checksum file of the folder that names it is rewritten with the new
 ;           name (hash and dates kept). Other hard links with the same name are
 ;           renamed the same way, with their sidecars.
+;           Tar: .tar, .tar.gz/.tgz, .tar.bz2/.tbz2/.tbz and .tar.xz/.txz are read
+;           in Archives mode (also as an extra extension, e.g. .vbox-extpack)
+;           only to set the date from the newest item: the entries of a
+;           compressed tar are read while decompressing (nothing written to
+;           disk). Never recompressed, like ISO/IMG/CAB.
 ;    1.4.10: the "Checksum sidecar…" button also gives the other hard links of
 ;           each file a sidecar (same hash, naming the link's own file name,
 ;           same creation and modified dates); a link that already has one of
@@ -460,6 +465,7 @@
 ; ----------------------------------------------------------------------------- constants
 sAppName := "ArchiveRepacker"
 sAppVersion := "1.4.11"        ; keep in step with the "Version" line of the header
+aTarEndings := [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz"]   ; date only
 sAppDate := "2026-12-03"
 sIniPath := A_ScriptDir "\" sAppName ".ini"
 sLogPath := A_ScriptDir "\" sAppName "-log.tsv"
@@ -656,8 +662,8 @@ oStrings := Map(
     "sbSidecarsMade", ["Sidecars created: {} · already existed: {} · errors: {}.", "Sidecars criados: {} · já existiam: {} · erros: {}."],
     "errsSidecars", ["Sidecars that could not be created", "Sidecars que não puderam ser criados"],
     "sbModeChanged", ["Mode: {}. Press Scan.", "Modo: {}. Clique em Varrer."],
-    "modeHelp1", ["Archives: ZIP, ZIPX, RAR and 7z, multi-volume sets included (.7z.001, .part1.rar, .r00, .z01…), ISO and IMG disc images, and CAB files.`n`nPasswords, compression level, newest item inside, checksums, duplicates and recompression to 7z Ultra. This is the only mode with passwords and recompression. Disc images (ISO, IMG) and CAB files only get the date of their newest item: they are never recompressed.",
-        "Compactados: ZIP, ZIPX, RAR e 7z, inclusive conjuntos de volumes (.7z.001, .part1.rar, .r00, .z01…), imagens de disco ISO e IMG, e arquivos CAB.`n`nSenhas, nível de compressão, item mais novo de dentro, checksums, duplicados e recompactação para 7z Ultra. É o único modo com senhas e recompactação. Imagens de disco (ISO, IMG) e CABs só recebem a data do item mais novo: nunca são recompactados."],
+    "modeHelp1", ["Archives: ZIP, ZIPX, RAR and 7z, multi-volume sets included (.7z.001, .part1.rar, .r00, .z01…), ISO and IMG disc images, CAB files and tar files (.tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz).`n`nPasswords, compression level, newest item inside, checksums, duplicates and recompression to 7z Ultra. This is the only mode with passwords and recompression. Disc images (ISO, IMG), CAB and tar files only get the date of their newest item: they are never recompressed.",
+        "Compactados: ZIP, ZIPX, RAR e 7z, inclusive conjuntos de volumes (.7z.001, .part1.rar, .r00, .z01…), imagens de disco ISO e IMG, arquivos CAB e arquivos tar (.tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz).`n`nSenhas, nível de compressão, item mais novo de dentro, checksums, duplicados e recompactação para 7z Ultra. É o único modo com senhas e recompactação. Imagens de disco (ISO, IMG), CABs e tars só recebem a data do item mais novo: nunca são recompactados."],
     "modeHelp2", ["Microsoft executables and packages.`n`nSignature date: explicit timestamp (RFC 3161 or countersignature), else the signer's signing time; with several signatures, the oldest. The signature is not validated.`nMetadata date (packages only): newest date of the package's description files (AppxManifest.xml, AppxBlockMap.xml, AppxSignature.p7x, the .xml/.txt/.inf/.cat of a CAB/MSU) or the MSI summary information (last saved); never the newest file inside.`nUnsigned PE and PowerShell files get no date.`n`nExtensions:`n{}",
         "Executáveis e pacotes Microsoft.`n`nData da assinatura: carimbo de tempo explícito (RFC 3161 ou contra-assinatura), senão a hora da assinatura do assinante; com várias assinaturas, a mais antiga. A assinatura não é validada.`nData dos metadados (só pacotes): a mais recente dos arquivos de descrição do pacote (AppxManifest.xml, AppxBlockMap.xml, AppxSignature.p7x, os .xml/.txt/.inf/.cat de um CAB/MSU) ou as informações de resumo do MSI (último salvamento); nunca o arquivo mais novo de dentro.`nArquivos PE e PowerShell sem assinatura ficam sem data.`n`nExtensões:`n{}"],
     "modeHelp3", ["Android packages.`n`nSignature date: timestamp or signing time of the v1 signature (META-INF\*.RSA/DSA/EC), when it has one (most have none; v2/v3 signatures carry no date).`nMetadata date: newest date of the package's description files (AndroidManifest.xml, META-INF\MANIFEST.MF, *.SF/*.RSA, BundleConfig.pb, base\manifest\…); the fixed build dates 1981-01-01 and 2008-01-01 are ignored.`n`nExtensions:`n{}",
@@ -907,7 +913,7 @@ oStrings := Map(
     "sbPhaseCompress", ["Compressing: {}/{} files · {}/{}", "Compactando: {}/{} arq. · {}/{}"],
     "sbRepackDone", ["Recompressed: {} · failed: {} · {} → {}.", "Recompactados: {} · falhas: {} · {} → {}."],
     "sbRepackCanceled", ["Recompression canceled · done: {} · failed: {}.", "Recompactação cancelada · concluídos: {} · falhas: {}."],
-    "msgIsoRepack", ["{} checked disc image(s) or CAB file(s) (ISO, IMG, CAB) cannot be recompressed.`n`nYes: skip them and recompress the other {} checked item(s).`nNo: uncheck them (nothing is recompressed now).`nCancel: change nothing.", "{} imagem(ns) de disco ou CAB(s) marcado(s) (ISO, IMG, CAB) não pode(m) ser recompactado(s).`n`nSim: ignorá-los e recompactar os outros {} item(ns) marcado(s).`nNão: desmarcá-los (nada é recompactado agora).`nCancelar: não mudar nada."],
+    "msgIsoRepack", ["{} checked disc image(s), CAB or tar file(s) (ISO, IMG, CAB, TAR) cannot be recompressed.`n`nYes: skip them and recompress the other {} checked item(s).`nNo: uncheck them (nothing is recompressed now).`nCancel: change nothing.", "{} imagem(ns) de disco, CAB(s) ou tar(s) marcado(s) (ISO, IMG, CAB, TAR) não pode(m) ser recompactado(s).`n`nSim: ignorá-los e recompactar os outros {} item(ns) marcado(s).`nNão: desmarcá-los (nada é recompactado agora).`nCancelar: não mudar nada."],
     "msgIsoOnly", ["Only disc images or CAB files are checked ({}), and they cannot be recompressed.`n`nOK: uncheck them.`nCancel: change nothing.", "Só há imagens de disco ou CABs marcados ({}), e eles não podem ser recompactados.`n`nOK: desmarcá-los.`nCancelar: não mudar nada."],
     "sbVhdNeedsAdmin", ["A virtual disk needs administrator rights: use `"Restart as administrator`".", "Disco virtual exige administrador: use `"Reiniciar como administrador`"."],
     "sbElevationCanceled", ["Elevation canceled.", "Elevação cancelada."],
@@ -2403,7 +2409,7 @@ fSortByOrder(paMembers) {
 }
 
 ; Recognizes archive names and volume parts. Returns {sPrimary (name of the volume opened first), iOrder,
-; sKind ("7z", "zip", "rar", "7zsplit", "iso", "img", "cab" or "extra" = extra extension)}, or "" when the
+; sKind ("7z", "zip", "rar", "7zsplit", "iso", "img", "cab", "tar" or "extra" = extra extension)}, or "" when the
 ; name is not an archive.
 ;   psName - file name.
 foVolumeInfo(psName) {
@@ -2427,6 +2433,10 @@ foVolumeInfo(psName) {
         return {sPrimary: psName, iOrder: 0, sKind: "rar"}
     if (sExtension = "iso" || sExtension = "img" || sExtension = "cab")   ; disc images, CAB: date only, never recompressed
         return {sPrimary: psName, iOrder: 0, sKind: sExtension}
+    sLowerName := StrLower(psName)
+    for sTarEnd in aTarEndings   ; tar, plain or compressed: date only, never recompressed
+        if (StrLen(sLowerName) > StrLen(sTarEnd) && SubStr(sLowerName, -StrLen(sTarEnd)) = sTarEnd)
+            return {sPrimary: psName, iOrder: 0, sKind: "tar"}
     if oApp.oExtraArchive.Has(sExtension)   ; extra extension: any format the mode handles, by content
         return {sPrimary: psName, iOrder: 0, sKind: "extra"}
     return ""
@@ -2436,7 +2446,8 @@ foVolumeInfo(psName) {
 ;   psName - primary file name.
 fsArchiveBaseName(psName) {
     sMarked := Chr(1) psName Chr(1)
-    for sPattern in ["i)^\x01(.*)\.7z\.\d{3,}\x01$", "i)^\x01(.*)\.part\d+\.rar\x01$", "i)^\x01(.*)\.(?:7z|zipx?|rar)\x01$"]
+    for sPattern in ["i)^\x01(.*)\.7z\.\d{3,}\x01$", "i)^\x01(.*)\.part\d+\.rar\x01$", "i)^\x01(.*)\.(?:7z|zipx?|rar)\x01$"
+            , "i)^\x01(.*)\.(?:tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2?|txz)\x01$"]
         try if RegExMatch(sMarked, sPattern, &oMatch)
             return oMatch[1]
     return psName
@@ -2584,7 +2595,8 @@ faFormatOrder(poRow) {
         case "iso": return ["udf", "iso"]   ; UDF first: bridge discs (Windows ISOs…) carry both, UDF has the full names
         case "img": return ["udf", "iso", "fat"]   ; Office .img = ISO/UDF; floppy/disk images = FAT
         case "cab": return ["cab"]
-        case "extra": return ["7z", "zip", "rar5", "rar", "udf", "iso", "cab"]
+        case "tar": return ["tar", "gzip", "bzip2", "xz"]
+        case "extra": return ["7z", "zip", "rar5", "rar", "udf", "iso", "cab", "tar", "gzip", "bzip2", "xz"]
         default: return ["7z", "zip", "rar5", "rar"]
     }
 }
@@ -2639,6 +2651,8 @@ fInspectDll(poRow, poOptions) {
         poRow.lMismatch := !flFormatMatchesKind(oArchive.sFormat, poRow.sKind)
         fReadListing(poRow, oArchive.pArchive)
         poRow.lListed := true
+        if (InStr(",gzip,bzip2,xz,", "," oArchive.sFormat ",") && poRow.aItems.Length = 1)
+            fReadInnerTar(poRow, oArchive)
         fAnalyzeItems(poRow, poOptions)
         if (poRow.lDataEnc && !poRow.lHeaderEnc) {
             iTestIndex := fiPasswordTestItem(poRow)
@@ -2674,6 +2688,20 @@ fInspectDll(poRow, poOptions) {
     }
 }
 
+; A .tar.gz/.tar.bz2/.tar.xz opens as one compressed item: when that item is a tar, its entries replace
+; the listing (read on the fly while decompressing, nothing written to disk), so the newest item inside
+; dates the archive. A compressed file that is not a tar keeps its one-item listing.
+;   poRow - row; poArchive - foOpenArchive result (gzip, bzip2 or xz).
+fReadInnerTar(poRow, poArchive) {
+    oTar := CTarScan()
+    foExtractItems(poArchive.pArchive, [0], "", false, Map(0, {oTar: oTar}))
+    fDebug("  inner tar: " oTar.aItems.Length " item(s)" (oTar.lBad ? " | not a tar / bad header" : ""))
+    if !oTar.aItems.Length
+        return
+    poRow.aItems := oTar.aItems
+    poRow.sType := "tar." Map("gzip", "gz", "bzip2", "bz2", "xz", "xz")[poArchive.sFormat]
+}
+
 ; Tells whether a detected format is the one the extension promises (RAR4/RAR5 both are "rar", UDF/ISO 9660 both
 ; "iso"; an IMG may be UDF, ISO 9660 or FAT; an extra extension promises nothing).
 flFormatMatchesKind(psFormat, psKind) {
@@ -2682,12 +2710,14 @@ flFormatMatchesKind(psFormat, psKind) {
         case "img": return InStr(",udf,iso,fat,", "," psFormat ",") > 0
         case "iso": return psFormat = "udf" || psFormat = "iso"
         case "7zsplit": return psFormat = "7z"
+        case "tar": return InStr(",tar,gzip,bzip2,xz,", "," psFormat ",") > 0
     }
     return psKind = (psFormat = "rar5" ? "rar" : psFormat)
 }
 
-; Rows never recompressed: disc images and CAB files, by extension or by the format they opened as.
-flNoRepack(poRow) => InStr(",iso,img,cab,", "," poRow.sKind ",") || InStr(",udf,iso,fat,cab,", "," StrLower(poRow.sType) ",")
+; Rows never recompressed: disc images, CAB and tar files, by extension or by the format they opened as.
+flNoRepack(poRow) => InStr(",iso,img,cab,tar,", "," poRow.sKind ",")
+    || InStr(",udf,iso,fat,cab,tar,gzip,bzip2,xz,tar.gz,tar.bz2,tar.xz,", "," StrLower(poRow.sType) ",")
 
 ; Opens an archive with one format handler. Returns {pArchive, oOpenCallback, sFormat, iResult (HRESULT), lAsked}.
 ;   poStream - CInStream; poRow - row (folder and first volume name); psFormat - C7z.oFormats key;
@@ -3019,7 +3049,7 @@ fInspectExe(poRow, poOptions) {
         }
     }
     fParseSltListing(poRow, oList.sOutput)
-    if (poRow.sKind = "extra" && !InStr(",7z,zip,rar,rar5,udf,iso,cab,", "," poRow.sType ",")) {   ; only formats this mode handles
+    if (poRow.sKind = "extra" && !InStr(",7z,zip,rar,rar5,udf,iso,cab,tar,gzip,bzip2,xz,", "," poRow.sType ",")) {   ; only formats this mode handles
         poRow.sError := "errNotArchive"
         return
     }
@@ -8048,7 +8078,9 @@ class C7z {
         , "rar", "{23170F69-40C1-278A-1000-000110030000}", "rar5", "{23170F69-40C1-278A-1000-000110CC0000}"
         , "cab", "{23170F69-40C1-278A-1000-000110080000}", "compound", "{23170F69-40C1-278A-1000-000110E50000}"
         , "udf", "{23170F69-40C1-278A-1000-000110E00000}", "iso", "{23170F69-40C1-278A-1000-000110E70000}"
-        , "fat", "{23170F69-40C1-278A-1000-000110DA0000}")
+        , "fat", "{23170F69-40C1-278A-1000-000110DA0000}", "tar", "{23170F69-40C1-278A-1000-000110EE0000}"
+        , "gzip", "{23170F69-40C1-278A-1000-000110EF0000}", "bzip2", "{23170F69-40C1-278A-1000-000110020000}"
+        , "xz", "{23170F69-40C1-278A-1000-0001100C0000}")
     static sIidInArchive := "{23170F69-40C1-278A-0000-000600600000}"
     static sIidSetProperties := "{23170F69-40C1-278A-0000-000600030000}"
     static sIidSequentialIn := "{23170F69-40C1-278A-0000-000300010000}"
@@ -8556,6 +8588,10 @@ class COutStream {
 
     fiWrite(ppData, piSize, ppDone) {
         oTarget := this.oTarget
+        if ppDone
+            NumPut("UInt", piSize, ppDone)
+        if oTarget.HasOwnProp("oTar")   ; tar headers read on the fly (compressed tar)
+            return oTarget.oTar.fiFeed(ppData, piSize)
         if oTarget.HasOwnProp("aHashers") {
             for oHasher in oTarget.aHashers
                 flHasherUpdate(oHasher, ppData, piSize)
@@ -8569,9 +8605,158 @@ class COutStream {
                 oCollect.iSize += piSize
             }
         }
-        if ppDone
-            NumPut("UInt", piSize, ppDone)
         return 0
+    }
+}
+
+; ---------------------------------------------------------------------------
+; CTarScan — reads the headers of a tar stream as it is decompressed (7z.dll gives a .tar.gz/.tar.bz2/
+; .tar.xz as one inner .tar item): name, size, type and modified date of every entry, the data skipped.
+; ustar prefix, GNU long names (L) and pax headers (x: path, mtime) understood. Used only to date the
+; archive by its newest item (Rafael, 2026-12-08). aItems follow fReadListing's item fields.
+class CTarScan {
+    __New() {
+        this.aItems := [], this.iSkip := 0, this.oHeader := Buffer(512, 0), this.iHeaderFill := 0
+        this.iMetaLeft := 0, this.iMetaPad := 0, this.iMetaType := 0, this.oMeta := Buffer(0), this.iMetaFill := 0
+        this.sLongName := "", this.oPax := Map(), this.lBad := false, this.lEnd := false, this.iZeroBlocks := 0
+    }
+
+    ; Takes the next bytes of the tar stream. Returns 0, or E_ABORT once nothing more is needed.
+    fiFeed(ppData, piSize) {
+        iPos := 0
+        while (iPos < piSize && !this.lBad && !this.lEnd) {
+            if (this.iSkip > 0) {
+                iTake := Min(this.iSkip, piSize - iPos)
+                this.iSkip -= iTake, iPos += iTake
+                continue
+            }
+            if (this.iMetaLeft > 0) {
+                iTake := Min(this.iMetaLeft, piSize - iPos)
+                DllCall("RtlMoveMemory", "Ptr", this.oMeta.Ptr + this.iMetaFill, "Ptr", ppData + iPos, "UPtr", iTake)
+                this.iMetaFill += iTake, this.iMetaLeft -= iTake, iPos += iTake
+                if !this.iMetaLeft
+                    this.fEndMeta()
+                continue
+            }
+            iTake := Min(512 - this.iHeaderFill, piSize - iPos)
+            DllCall("RtlMoveMemory", "Ptr", this.oHeader.Ptr + this.iHeaderFill, "Ptr", ppData + iPos, "UPtr", iTake)
+            this.iHeaderFill += iTake, iPos += iTake
+            if (this.iHeaderFill = 512)
+                this.iHeaderFill := 0, this.fHeader()
+        }
+        return (this.lBad || this.lEnd || oApp.lCancel) ? 0x80004004 : 0
+    }
+
+    fHeader() {
+        oHeader := this.oHeader
+        iSum := 0, lZero := true
+        Loop 512 {
+            iByte := NumGet(oHeader, A_Index - 1, "UChar")
+            if iByte
+                lZero := false
+            iSum += (A_Index > 148 && A_Index <= 156) ? 32 : iByte   ; the checksum field counts as spaces
+        }
+        if lZero {   ; two zero blocks end the archive
+            if (++this.iZeroBlocks >= 2)
+                this.lEnd := true
+            return
+        }
+        this.iZeroBlocks := 0
+        if (iSum != CTarScan.fiNumber(oHeader, 148, 8)) {
+            this.lBad := true
+            return
+        }
+        iSize := CTarScan.fiNumber(oHeader, 124, 12)
+        iType := NumGet(oHeader, 156, "UChar")   ; type flag, compared as a byte (case matters)
+        iPad := Mod(512 - Mod(iSize, 512), 512)
+        if (iType = 0x4C || iType = 0x78) {   ; "L" GNU long name / "x" pax header of the next entry
+            this.iMetaType := iType, this.iMetaLeft := iSize, this.iMetaPad := iPad, this.iMetaFill := 0
+            this.oMeta := Buffer(Max(1, Min(iSize, 0x100000)))
+            if (iSize > 0x100000)   ; absurd: do not keep it
+                this.iMetaLeft := 0, this.iSkip := iSize + iPad
+            else if !iSize
+                this.fEndMeta()
+            return
+        }
+        if (iType = 0x67 || iType = 0x4B || iType = 0x56 || iType = 0x4D) {   ; "g" global pax, "K" long link name, "V" volume label, "M" continuation
+            this.iSkip := iSize + iPad
+            return
+        }
+        sName := CTarScan.fsText(oHeader, 0, 100)
+        if (StrGet(oHeader.Ptr + 257, 5, "CP0") = "ustar" && (sPrefix := CTarScan.fsText(oHeader, 345, 155)) != "")
+            sName := sPrefix "/" sName
+        if (this.sLongName != "")
+            sName := this.sLongName
+        tUnix := CTarScan.fiNumber(oHeader, 136, 12), iFraction := 0
+        if this.oPax.Has("path")
+            sName := this.oPax["path"]
+        if this.oPax.Has("mtime")
+            CTarScan.fParsePaxTime(this.oPax["mtime"], &tUnix, &iFraction)
+        if this.oPax.Has("size") && IsInteger(this.oPax["size"])
+            iSize := Integer(this.oPax["size"]), iPad := Mod(512 - Mod(iSize, 512), 512)
+        this.sLongName := "", this.oPax := Map()
+        lDir := iType = 0x35 || SubStr(sName, -1) = "/"
+        sPath := RTrim(StrReplace(sName, "/", "\"), "\")
+        if (SubStr(sPath, 1, 2) = ".\")
+            sPath := SubStr(sPath, 3)
+        lData := iType = 0 || iType = 0x30 || iType = 0x37 || iType < 0x30 || iType > 0x37   ; "1"-"6" (links, devices, folders, fifos): no data
+        if (sPath != "" && sPath != ".")
+            this.aItems.Push({iIndex: this.aItems.Length, sPath: sPath, lDir: lDir, iSize: lData && !lDir ? iSize : 0
+                , iCrc: -1, iBlock: -1, tModified: tUnix > 0 ? (tUnix + 11644473600) * 10000000 + iFraction : 0, tCreated: 0
+                , iAttr: lDir ? 0x10 : 0, lEnc: false, lAlt: false, lSplitBefore: false})
+        this.iSkip := lData ? iSize + iPad : 0
+    }
+
+    fEndMeta() {
+        sText := StrGet(this.oMeta.Ptr, this.iMetaFill, "UTF-8")
+        if (this.iMetaType = 0x4C)
+            this.sLongName := RTrim(sText, "`n" Chr(0))
+        else {   ; pax records: "<length> <key>=<value>`n"
+            Loop Parse sText, "`n" {
+                if !(iSpace := InStr(A_LoopField, " ")) || !(iEqual := InStr(A_LoopField, "=", , iSpace))
+                    continue
+                this.oPax[SubStr(A_LoopField, iSpace + 1, iEqual - iSpace - 1)] := SubStr(A_LoopField, iEqual + 1)
+            }
+        }
+        this.iSkip := this.iMetaPad
+    }
+
+    ; Octal number of a header field (spaces/NULs around), or GNU base-256 when the first byte has 0x80.
+    static fiNumber(poHeader, piOffset, piLength) {
+        iFirst := NumGet(poHeader, piOffset, "UChar")
+        iValue := 0
+        if (iFirst & 0x80) {
+            iValue := iFirst & 0x7F
+            Loop piLength - 1
+                iValue := (iValue << 8) | NumGet(poHeader, piOffset + A_Index, "UChar")
+            return iValue
+        }
+        Loop piLength {
+            iByte := NumGet(poHeader, piOffset + A_Index - 1, "UChar")
+            if (iByte >= 0x30 && iByte <= 0x37)
+                iValue := iValue * 8 + iByte - 0x30
+            else if (iValue || (iByte != 0x20 && iByte != 0))
+                break
+        }
+        return iValue
+    }
+
+    ; Text of a NUL-padded header field (UTF-8).
+    static fsText(poHeader, piOffset, piLength) {
+        iLength := 0
+        while (iLength < piLength && NumGet(poHeader, piOffset + iLength, "UChar"))
+            iLength++
+        return iLength ? StrGet(poHeader.Ptr + piOffset, iLength, "UTF-8") : ""
+    }
+
+    ; pax mtime "1700000000.123456789" -> whole seconds and the fraction in 100-ns units.
+    static fParsePaxTime(psValue, &ptUnix, &piFraction) {
+        aParts := StrSplit(Trim(psValue), ".")
+        if !IsInteger(aParts[1])
+            return
+        ptUnix := Integer(aParts[1]), piFraction := 0
+        if (aParts.Length > 1 && IsDigit(aParts[2]) && aParts[2] != "")
+            piFraction := Integer(SubStr(aParts[2] "0000000", 1, 7))
     }
 }
 
