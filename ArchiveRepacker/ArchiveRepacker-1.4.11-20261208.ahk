@@ -39,7 +39,10 @@
 ;           "Checksum sidecar…" on a volume set makes ONE sidecar listing every
 ;           part: name.7z.001… -> name.7z.000.<ext>, name.part1.rar… ->
 ;           name.rar.<ext> (old .rar/.r00 and .zip/.z01 sets: name.rar.<ext>,
-;           name.zip.<ext>); dated like the first part.
+;           name.zip.<ext>); dated like the first part. For a split 7z the
+;           first line is the hash of the whole name.7z (the parts joined, as
+;           if never split), then one line per part, so the same file serves
+;           the split and the joined archive.
 ;           External checksums of volume sets: every part is looked up in any
 ;           checksum file of the folder (whatever its name: .000 sidecar, a
 ;           list of the whole folder…) and, with "verify" on, every part found
@@ -1584,17 +1587,31 @@ fMakeVolumeSetSidecar(poRow, psAlgorithm, paErrors, &piDone, &piExisting) {
         return
     }
     sText := ""
-    for sPart in poRow.aParts {
-        if oApp.lCancel
-            return
+    if (poRow.sKind = "7zsplit") {   ; first line: the whole name.7z (the parts joined), then each part
         sError := ""
-        aDigests := faHashFile(sPart, [psAlgorithm], fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
+        aDigests := faHashVolumes(poRow.aParts, psAlgorithm, fsLoc("sbHashing", fsRelativeToRoot(poRow.sPath)), &sError)
         if !IsObject(aDigests) {
             if !oApp.lCancel
-                paErrors.Push(fsRelativeToRoot(sPart) " — " sError)
+                paErrors.Push(fsRelativeToRoot(poRow.sPath) " — " sError)
             return
         }
-        sText .= fsNewSidecarLine(psAlgorithm, aDigests[1], fsFileName(sPart)) "`n"
+        sWholeName := fsFileName(poRow.sPath), sWholeName := SubStr(sWholeName, 1, InStr(sWholeName, ".", , -1) - 1)
+        sText := fsNewSidecarLine(psAlgorithm, aDigests[1], sWholeName) "`n"
+        for iPart, sPart in poRow.aParts
+            sText .= fsNewSidecarLine(psAlgorithm, aDigests[iPart + 1], fsFileName(sPart)) "`n"
+    } else {
+        for sPart in poRow.aParts {
+            if oApp.lCancel
+                return
+            sError := ""
+            aDigests := faHashFile(sPart, [psAlgorithm], fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
+            if !IsObject(aDigests) {
+                if !oApp.lCancel
+                    paErrors.Push(fsRelativeToRoot(sPart) " — " sError)
+                return
+            }
+            sText .= fsNewSidecarLine(psAlgorithm, aDigests[1], fsFileName(sPart)) "`n"
+        }
     }
     if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sText)) != "") {
         paErrors.Push(sSidecar " — " sError)
@@ -7499,6 +7516,69 @@ faHashFile(psPath, paAlgorithms, psLabel, &psError) {
         return faHashHandle(hFileHandle, aAlgorithmObjects, psLabel, iSize, &psError)
     } finally {
         DllCall("CloseHandle", "Ptr", hFileHandle)
+    }
+}
+
+; Hashes the volumes of a split 7z in one read: the parts joined (the whole name.7z) and each part on its
+; own. Returns [whole digest, part 1 digest, part 2 digest…] in lowercase hex, or "" with the reason in psError.
+;   paParts - full paths in order; psAlgorithm - oAlgorithms key; psLabel - progress text; psError - output.
+faHashVolumes(paParts, psAlgorithm, psLabel, &psError) {
+    static oChunk := Buffer(1024 * 1024)
+    psError := ""
+    iTotal := 0
+    for sPart in paParts
+        iTotal += Max(0, foQueryFile(sPart).iSize)
+    oWhole := foHasherStart(oAlgorithms[psAlgorithm]), oPart := ""
+    if !oWhole {
+        psError := "unsupported"
+        return ""
+    }
+    aDigests := [""], iBytesDone := 0
+    try {
+        for sPart in paParts {
+            hFileHandle := fhOpenForRead(fsLongPath(sPart))
+            if (hFileHandle = -1) {
+                psError := fsFileName(sPart) ": " OSError(A_LastError).Message
+                return ""
+            }
+            try {
+                if !(oPart := foHasherStart(oAlgorithms[psAlgorithm])) {
+                    psError := "unsupported"
+                    return ""
+                }
+                loop {
+                    if oApp.lCancel {
+                        psError := "canceled"
+                        return ""
+                    }
+                    iBytesRead := 0
+                    if !DllCall("ReadFile", "Ptr", hFileHandle, "Ptr", oChunk, "UInt", oChunk.Size, "UInt*", &iBytesRead, "Ptr", 0) {
+                        psError := fsFileName(sPart) ": " OSError(A_LastError).Message
+                        return ""
+                    }
+                    if (iBytesRead = 0)
+                        break
+                    if !(flHasherUpdate(oWhole, oChunk, iBytesRead) && flHasherUpdate(oPart, oChunk, iBytesRead))
+                        return ""
+                    iBytesDone += iBytesRead
+                    fVerifyProgress(psLabel, iTotal ? iBytesDone * 100 / iTotal : 100)
+                }
+                if ((sDigest := fsHasherFinish(oPart)) = "")
+                    return ""
+                aDigests.Push(sDigest)
+            } finally {
+                DllCall("CloseHandle", "Ptr", hFileHandle)
+                if (IsObject(oPart) && oPart.hHashObject)
+                    DllCall("bcrypt\BCryptDestroyHash", "Ptr", oPart.hHashObject)
+                oPart := ""
+            }
+        }
+        if ((aDigests[1] := fsHasherFinish(oWhole)) = "")
+            return ""
+        return aDigests
+    } finally {
+        if oWhole.hHashObject
+            DllCall("bcrypt\BCryptDestroyHash", "Ptr", oWhole.hHashObject)
     }
 }
 
