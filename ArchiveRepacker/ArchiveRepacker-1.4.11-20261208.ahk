@@ -29,8 +29,8 @@
 ;           selected file (hidden with several rows selected; volume sets
 ;           refused). Its single-file sidecars are renamed along and every
 ;           checksum file of the folder that names it is rewritten with the new
-;           name (hash and dates kept). Other hard links with the same name are
-;           renamed the same way, with their sidecars.
+;           name (hash and dates kept). When the file has other hard links
+;           (same name or not), it asks whether they get the new name too.
 ;           Tar: .tar, .tar.gz/.tgz, .tar.bz2/.tbz2/.tbz and .tar.xz/.txz are read
 ;           in Archives mode (also as an extra extension, e.g. .vbox-extpack)
 ;           only to set the date from the newest item: the entries of a
@@ -781,8 +781,9 @@ oStrings := Map(
     "ctxShow", ["Show in Explorer", "Mostrar no Explorer"],
     "ctxRename", ["Rename…`tF2", "Renomear…`tF2"],
     "dlgRenameTitle", ["Rename", "Renomear"],
-    "dlgRenameText", ["New name (its checksum sidecars and the hard links with the same name follow):"
-        , "Novo nome (os sidecars de checksum e os hard links com o mesmo nome acompanham):"],
+    "dlgRenameText", ["New name (its checksum sidecars follow):", "Novo nome (os sidecars de checksum acompanham):"],
+    "msgRenameLinks", ["This file has {} other hard link(s) (other names of the same file):{}`n`nRename them to {} too, each in its own folder, with their sidecars?`n`nYes: rename them too.`nNo: rename only the selected one.`nCancel: rename nothing."
+        , "Este arquivo tem {} outro(s) hard link(s) (outros nomes do mesmo arquivo):{}`n`nRenomeá-los também para {}, cada um na sua pasta, com os sidecars deles?`n`nSim: renomear também.`nNão: renomear só o selecionado.`nCancelar: não renomear nada."],
     "errNameEmpty", ["Type a name.", "Digite um nome."],
     "errNameChar", ["Windows does not accept {} in a name.", "O Windows não aceita {} em um nome."],
     "errNameEnd", ["A name cannot end with a dot or a space.", "Um nome não pode terminar com ponto ou espaço."],
@@ -794,7 +795,7 @@ oStrings := Map(
     "noteSidecarNotRenamed", ["sidecar {} not renamed ({})", "sidecar {} não renomeado ({})"],
     "noteRenameProblems", ["Renamed, with problems:`n`n{}", "Renomeado, com problemas:`n`n{}"],
     "sbRenamed", ["Renamed to {}.", "Renomeado para {}."],
-    "sbRenamedLinks", ["Renamed to {} (also {} hard link(s) with the same name).", "Renomeado para {} (também {} hard link(s) com o mesmo nome)."],
+    "sbRenamedLinks", ["Renamed to {} (also {} hard link(s)).", "Renomeado para {} (também {} hard link(s))."],
 
     "stOk", ["OK", "OK"],
     "stPending", ["Password not found", "Senha não encontrada"],
@@ -5229,8 +5230,9 @@ fOnGridKeyDown(pwParam, plParam, piMsg, phWnd) {
 ; F2 or "Rename…" in the context menu: renames the one selected file (Rafael, 2026-12-08). Only with a
 ; single row selected; volume sets are not renamed here. Its single-file sidecars (<name>.<ext>) are
 ; renamed along, and every checksum file of the folder that names the file is rewritten with the new
-; name (hashes kept; sidecars keep their creation and modified dates). Other hard links that carry the
-; same file name are renamed the same way, with their sidecars; links with other names are left alone.
+; name (hashes kept; sidecars keep their creation and modified dates). When the file has other hard links
+; (same name or not), the script asks whether they get the new name too (each in its own folder, with
+; their sidecars).
 fRenameSelected(*) {
     if (oApp.lBusy || oUi.lv.GetCount("Selected") != 1)
         return
@@ -5249,12 +5251,25 @@ fRenameSelected(*) {
     if (sNewName == "" || sNewName == sOldName)
         return
     sNewPath := oRow.sFolder "\" sNewName
-    ; the other names of the same file that carry the same name, read before renaming
+    ; the other names (hard links) of the same file, whatever their names: asked (Rafael, 2026-12-08)
     aLinks := []
     if (oRow.iLinks > 1)
         for sLink in faHardLinkPaths(sOldPath)
-            if (sLink != sOldPath && fsFileName(sLink) = sOldName)
+            if (sLink != sOldPath)
                 aLinks.Push(sLink)
+    if aLinks.Length {
+        sList := ""
+        for sLink in aLinks
+            if (A_Index <= 8)
+                sList .= "`n• " sLink
+        if (aLinks.Length > 8)
+            sList .= "`n• …"
+        sAnswer := MsgBox(fsLoc("msgRenameLinks", aLinks.Length, sList, sNewName), fsLoc("appTitle"), "YesNoCancel Icon? Default2")
+        if (sAnswer = "Cancel")
+            return
+        if (sAnswer = "No")
+            aLinks := []
+    }
     aNotes := []
     if ((sError := fsRenameWithSums(sOldPath, sNewName, aNotes)) != "") {
         MsgBox(fsLoc("errRename", sOldName, sNewName, sError), fsLoc("appTitle"), "Iconx")
