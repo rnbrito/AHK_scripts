@@ -43,11 +43,14 @@
 ;           first line is the hash of the whole name.7z (the parts joined, as
 ;           if never split), then one line per part, so the same file serves
 ;           the split and the joined archive.
-;           External checksums of volume sets: every part is looked up in any
-;           checksum file of the folder (whatever its name: .000 sidecar, a
-;           list of the whole folder…) and, with "verify" on, every part found
+;           External checksums of volume sets: only explicit sidecars count
+;           (each part's own, name.7z.000/name.rar, or the joined name.7z; no
+;           other list of the folder) and, with "verify" on, every part found
 ;           is checked; the column shows how many parts are covered
-;           ("SHA-256 (list) 3/3 parts ✓", worst result of the parts).
+;           ("SHA-256 (list) 3/3 parts ✓", worst result of the parts). When
+;           every part has its own sidecar of an algorithm and all check OK,
+;           the scan joins them into the set sidecar and takes the single ones
+;           away as "Original:" says.
 ;    1.4.10: the "Checksum sidecar…" button also gives the other hard links of
 ;           each file a sidecar (same hash, naming the link's own file name,
 ;           same creation and modified dates); a link that already has one of
@@ -559,7 +562,7 @@ iSizeSortColumn := 23    ; exact bytes (Float) of iColSize
 iUnpackedSortColumn := 24
 iRatioSortColumn := 25
 
-oApp := {sLang: "en", iMode: 1, iSumDatesFixed: 0, iSumLinksMade: 0, oScanSizes: {iMin: -1, iMax: -1}, aRows: [], sRoot: "", lBusy: false, lCancel: false, iLastTick: 0
+oApp := {sLang: "en", iMode: 1, iSumDatesFixed: 0, iSumLinksMade: 0, iSumUnified: 0, oScanSizes: {iMin: -1, iMax: -1}, aRows: [], sRoot: "", lBusy: false, lCancel: false, iLastTick: 0
     , aLocalized: [], aLocalizedLists: [], lBulkCheck: false, oRules: "", hModeTip: 0
     , sUnitStyle: "binary", sNumberStyle: "eu"
     , aPasswords: [], sPasswordLines: "", sEngine: "dll"
@@ -920,6 +923,7 @@ oStrings := Map(
     "sbScanLinks", [" {} with hard links.", " {} com hard links."],
     "sbScanSumDates", [" {} sidecar date(s) adjusted.", " {} data(s) de sidecar ajustada(s)."],
     "sbScanSumLinks", [" {} sidecar(s) created for hard links.", " {} sidecar(s) criado(s) para hard links."],
+    "sbScanSumUnified", [" {} volume set(s): part sidecars joined into one.", " {} conjunto(s) de volumes: sidecars das partes unidos em um."],
     "msgLinkSums", ["The other hard links of the archives to recompress have {} old checksum sidecar(s) of their own, for example:`n{}`n`nThey would no longer match the new archive.`n`nYes: remove them the same way as the original.`nNo: keep them.`nCancel: recompress nothing now.", "Os outros hard links dos arquivos a recompactar têm {} sidecar(s) de checksum antigo(s) próprio(s), por exemplo:`n{}`n`nEles deixariam de bater com o arquivo novo.`n`nSim: removê-los do mesmo jeito que o original.`nNão: mantê-los.`nCancelar: não recompactar nada agora."],
     "sbExported", ["{} rows exported to {}", "{} linhas exportadas para {}"],
     "sbRepackProgress", ["Recompressing: {}/{} finished · {} running", "Recompactando: {}/{} concluídos · {} em andamento"],
@@ -1595,7 +1599,7 @@ fMakeVolumeSetSidecar(poRow, psAlgorithm, paErrors, &piDone, &piExisting) {
                 paErrors.Push(fsRelativeToRoot(poRow.sPath) " — " sError)
             return
         }
-        sWholeName := fsFileName(poRow.sPath), sWholeName := SubStr(sWholeName, 1, InStr(sWholeName, ".", , -1) - 1)
+        sWholeName := fsJoinedSplitName(poRow)
         sText := fsNewSidecarLine(psAlgorithm, aDigests[1], sWholeName) "`n"
         for iPart, sPart in poRow.aParts
             sText .= fsNewSidecarLine(psAlgorithm, aDigests[iPart + 1], fsFileName(sPart)) "`n"
@@ -1619,6 +1623,62 @@ fMakeVolumeSetSidecar(poRow, psAlgorithm, paErrors, &piDone, &piExisting) {
     }
     fsSetTimes(sSidecar, oFirstInfo.tCreatedFiletime, oFirstInfo.tModifiedFiletime)
     piDone++
+}
+
+; Scan, with external verification on: when every part of a volume set has its own sidecar of an algorithm
+; and all of them checked OK, they are joined into the set sidecar (fMakeVolumeSetSidecar's format; for a
+; split 7z the whole name.7z is hashed too) and the single ones are taken away as "Original:" says
+; (Rafael, 2026-12-08). Skipped when the set sidecar of that algorithm already exists.
+;   poRow - row of a volume set, checked by fVerifySums.
+fUnifyPartSidecars(poRow) {
+    oFirstInfo := foQueryFile(poRow.sPath)
+    for sAlgorithm in aAlgorithmOrder {
+        sSidecar := fsVolumeSetSumBase(poRow) "." oAlgorithms[sAlgorithm].sExtension
+        if foQueryFile(sSidecar).lExists
+            continue
+        oSingles := Map()   ; part -> its single sum
+        for aSumList in [poRow.aSums, poRow.aPartSums]
+            for oSum in aSumList
+                if (oSum.lSingle && oSum.sAlgorithm = sAlgorithm && oSum.sCheck = "ok")
+                    oSingles[oSum.HasOwnProp("sPart") ? oSum.sPart : poRow.sPath] := oSum
+        if (oSingles.Count != poRow.aParts.Length)
+            continue
+        sText := ""
+        if (poRow.sKind = "7zsplit") {
+            sError := ""
+            aDigests := faHashVolumes(poRow.aParts, sAlgorithm, fsLoc("sbHashing", fsRelativeToRoot(poRow.sPath)), &sError)
+            if !IsObject(aDigests)
+                continue
+            lSame := true
+            for iPart, sPart in poRow.aParts
+                lSame := lSame && aDigests[iPart + 1] = oSingles[sPart].sHash
+            if !lSame   ; changed since the check: leave everything as it is
+                continue
+            sText := fsNewSidecarLine(sAlgorithm, aDigests[1], fsJoinedSplitName(poRow)) "`n"
+        }
+        aOld := []
+        for sPart in poRow.aParts
+            sText .= fsNewSidecarLine(sAlgorithm, oSingles[sPart].sHash, fsFileName(sPart)) "`n", aOld.Push(oSingles[sPart].sPath)
+        if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sText)) != "") {
+            fDebug("  set sidecar not written: " sSidecar " — " sError)
+            continue
+        }
+        fsSetTimes(sSidecar, oFirstInfo.tCreatedFiletime, oFirstInfo.tModifiedFiletime)
+        aNotes := []
+        fsDisposeFiles(aOld, ["recycle", "move", "delete"][oUi.ddlOriginal.Value], "", "", false, aNotes)
+        for sOld in aOld
+            if oApp.oSumCache.Has(sOld)
+                oApp.oSumCache.Delete(sOld)
+        oApp.iSumUnified++
+        fDebug("  part sidecars joined: " sSidecar (aNotes.Length ? " | " fsJoinArray(aNotes, " | ") : ""))
+        ; the row now reads the set sidecar (already checked: same hashes)
+        poRow.aChecksumFiles := faFolderChecksumFiles(poRow.sFolder)
+        fFindSums(poRow)
+        for aSumList in [poRow.aSums, poRow.aPartSums]
+            for oSum in aSumList
+                if (oSum.sAlgorithm = sAlgorithm && oSum.sPath = sSidecar)
+                    oSum.sCheck := "ok"
+    }
 }
 
 ; Path (without the algorithm extension) of the sidecar of a volume set.
@@ -2283,7 +2343,7 @@ fDoScan(*) {
     oApp.oRules := foParseFilterRules(oUi.edRules.Value)
     oApp.aRows := []
     oApp.oSumCache := Map()
-    oApp.iSumDatesFixed := 0, oApp.iSumLinksMade := 0
+    oApp.iSumDatesFixed := 0, oApp.iSumLinksMade := 0, oApp.iSumUnified := 0
     oUi.lv.Delete()
     fRemoveGroups()
     fSetBusy(true)
@@ -2331,7 +2391,8 @@ fDoScan(*) {
         }
         fSetStatus(sSummary (iLinked ? fsLoc("sbScanLinks", iLinked) : "") (iDuplicates ? fsLoc("sbScanDup", iDuplicates) : "")
             . (oApp.iSumDatesFixed ? fsLoc("sbScanSumDates", oApp.iSumDatesFixed) : "")
-            . (oApp.iSumLinksMade ? fsLoc("sbScanSumLinks", oApp.iSumLinksMade) : ""))
+            . (oApp.iSumLinksMade ? fsLoc("sbScanSumLinks", oApp.iSumLinksMade) : "")
+            . (oApp.iSumUnified ? fsLoc("sbScanSumUnified", oApp.iSumUnified) : ""))
     } finally {
         fSetBusy(false)
     }
@@ -2661,6 +2722,8 @@ fInspectRowCore(poRow, poOptions) {
     fFindSums(poRow)
     if (poOptions.lVerifyExternal && poRow.aSums.Length)
         fVerifySums(poRow)
+    if (poOptions.lVerifyExternal && poRow.aParts.Length > 1 && !oApp.lCancel)
+        fUnifyPartSidecars(poRow)
     fSyncSumDates(poRow)
     poRow.lInvalid := poRow.sError = "errNotArchive"
     poRow.lCandidate := poRow.lListed && !poRow.lPending && !flNoRepack(poRow) && (poRow.sType != "7z" || !poRow.lUltra || poRow.lMismatch
@@ -3738,24 +3801,49 @@ fsSumsText(poRow) {
 ; folder…), into poRow.aPartSums (same fields + sPart).
 ;   poRow - row (sPath, aParts, aChecksumFiles).
 fFindSums(poRow) {
-    poRow.aSums := foFindSumsOf(poRow, poRow.sPath)
+    oAllowed := poRow.aParts.Length > 1 ? foSetSumNames(poRow) : ""
+    poRow.aSums := foFindSumsOf(poRow, poRow.sPath, oAllowed)
     poRow.aPartSums := []
     for sPart in poRow.aParts
         if (sPart != poRow.sPath)
-            for oSum in foFindSumsOf(poRow, sPart)
+            for oSum in foFindSumsOf(poRow, sPart, oAllowed)
                 oSum.sPart := sPart, poRow.aPartSums.Push(oSum)
+}
+
+; Names (without the algorithm extension) of the checksum files a volume set is looked up in (Rafael,
+; 2026-12-08): only explicit ones, no other list of the folder: each part's own sidecar (name.7z.002.<ext>),
+; the set sidecar (name.7z.000.<ext>, name.rar.<ext>) and, for a split 7z, the joined name (name.7z.<ext>).
+; Returns Map(lowercase name -> true).
+;   poRow - row of a volume set.
+foSetSumNames(poRow) {
+    oNames := Map()
+    for sPart in poRow.aParts
+        oNames[StrLower(fsFileName(sPart))] := true
+    oNames[StrLower(fsFileName(fsVolumeSetSumBase(poRow)))] := true
+    if (poRow.sKind = "7zsplit")
+        oNames[StrLower(fsJoinedSplitName(poRow))] := true
+    return oNames
+}
+
+; Name of a split 7z once joined: name.7z.001 -> name.7z.
+fsJoinedSplitName(poRow) {
+    sName := fsFileName(poRow.sPath)
+    return SubStr(sName, 1, InStr(sName, ".", , -1) - 1)
 }
 
 ; Checksum entries of the folder's checksum files that name one file. Returns [{sAlgorithm, lSingle, sPath,
 ; sHash, sCheck, oEntry}].
-;   poRow - row (aChecksumFiles); psFile - full path of the file.
-foFindSumsOf(poRow, psFile) {
+;   poRow - row (aChecksumFiles); psFile - full path of the file; poAllowed - Map of the checksum file
+;   names (lowercase, without the extension) to read, or "" for all.
+foFindSumsOf(poRow, psFile, poAllowed := "") {
     aFound := []
     sName := fsFileName(psFile)
     for sSumPath in poRow.aChecksumFiles {
         sSumName := fsFileName(sSumPath)
         sAlgorithm := oExtensionAlgorithms.Get(fsExtension(sSumName, 2), "")
         if (sAlgorithm = "")
+            continue
+        if (IsObject(poAllowed) && !poAllowed.Has(StrLower(SubStr(sSumName, 1, InStr(sSumName, ".", , -1) - 1))))
             continue
         lSingle := SubStr(sSumName, 1, StrLen(sName) + 1) = sName "." && !InStr(SubStr(sSumName, StrLen(sName) + 2), ".")
         for oEntry in foCachedChecksumFile(sSumPath).aEntries {
