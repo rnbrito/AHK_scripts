@@ -40,6 +40,11 @@
 ;           part: name.7z.001… -> name.7z.000.<ext>, name.part1.rar… ->
 ;           name.rar.<ext> (old .rar/.r00 and .zip/.z01 sets: name.rar.<ext>,
 ;           name.zip.<ext>); dated like the first part.
+;           External checksums of volume sets: every part is looked up in any
+;           checksum file of the folder (whatever its name: .000 sidecar, a
+;           list of the whole folder…) and, with "verify" on, every part found
+;           is checked; the column shows how many parts are covered
+;           ("SHA-256 (list) 3/3 parts ✓", worst result of the parts).
 ;    1.4.10: the "Checksum sidecar…" button also gives the other hard links of
 ;           each file a sidecar (same hash, naming the link's own file name,
 ;           same creation and modified dates); a link that already has one of
@@ -839,6 +844,7 @@ oStrings := Map(
     "intUnsupported", ["{} not available", "{} indisponível"],
     "intNeedsDll", ["needs 7z.dll", "requer o 7z.dll"],
     "sumList", ["(list)", "(lista)"],
+    "sumParts", ["{}/{} parts", "{}/{} partes"],
     "nNfd", ["{} decomposed (NFD)", "{} decompostos (NFD)"],
     "nChars", ["{} with forbidden/control characters", "{} com caracteres proibidos/de controle"],
     "nReserved", ["{} reserved names", "{} nomes reservados"],
@@ -2529,7 +2535,7 @@ fResetRow(poRow) {
             , sPassword: "", sPwdSource: "", lPending: false, sNameSuffix: "", iUnpacked: -1, iFiles: 0, iFolders: 0
             , sMethod: "", iDict: 0, lSolid: false, iBlocks: 0, sLevel: "", lUltra: false, lCandidate: false
             , tNewestFiles: 0, tNewestAll: 0, sInternalAlg: "", sInternalPath: "", sInternalCheck: ""
-            , aSums: [], sSumCheck: "", sIntegrity: "", aNameNotes: [], iMaxPath: 0, lPathTooLong: false
+            , aSums: [], aPartSums: [], sSumCheck: "", sIntegrity: "", aNameNotes: [], iMaxPath: 0, lPathTooLong: false
             , aItems: [], sNote: "", sJob: "", lOnlineOnly: false
             , tSigned: 0, sSigKind: "", iSignatures: 0, sMetaKind: "", lInvalid: false}.OwnProps()
         poRow.%sKey% := IsObject(xValue) ? [] : xValue
@@ -3686,9 +3692,21 @@ fsSumsText(poRow) {
         return poRow.lListed ? "—" : ""
     aTexts := [], oSeen := Map()
     for oSum in poRow.aSums {
-        sText := oAlgorithms[oSum.sAlgorithm].sDisplay (oSum.lSingle ? "" : " " fsLoc("sumList"))
-        if (oSum.sCheck != "")
-            sText .= oSum.sCheck = "ok" ? " ✓" : oSum.sCheck = "bad" ? " ✗" : " ?"
+        sCheck := oSum.sCheck, sPartsText := ""
+        if (poRow.aParts.Length > 1) {   ; volume set: other parts with this algorithm, worst result shown
+            oCovered := Map()
+            for oPartSum in poRow.aPartSums {
+                if (oPartSum.sAlgorithm != oSum.sAlgorithm)
+                    continue
+                oCovered[oPartSum.sPart] := true
+                if (oPartSum.sCheck = "bad" || (oPartSum.sCheck = "err" && sCheck != "bad") || (oPartSum.sCheck = "" && sCheck = "ok"))
+                    sCheck := oPartSum.sCheck
+            }
+            sPartsText := " " fsLoc("sumParts", oCovered.Count + 1, poRow.aParts.Length)
+        }
+        sText := oAlgorithms[oSum.sAlgorithm].sDisplay (oSum.lSingle ? "" : " " fsLoc("sumList")) sPartsText
+        if (sCheck != "")
+            sText .= sCheck = "ok" ? " ✓" : sCheck = "bad" ? " ✗" : " ?"
         if !oSeen.Has(sText)
             oSeen[sText] := true, aTexts.Push(sText)
     }
@@ -3698,11 +3716,25 @@ fsSumsText(poRow) {
 ; ----------------------------------------------------------------------------- external checksum files
 ; Finds the checksum files of the archive's folder that name it: single sidecars (<archive>.<ext>, one
 ; entry) and lists (several entries, one of them the archive). Fills poRow.aSums with
-; {sAlgorithm, lSingle, sPath, sHash, sCheck, oEntry}.
-;   poRow - row (sPath, aChecksumFiles).
+; {sAlgorithm, lSingle, sPath, sHash, sCheck, oEntry}. The other volumes of a set are looked up the same
+; way, in any checksum file of the folder whatever its name (name.7z.000.sha256, a list of the whole
+; folder…), into poRow.aPartSums (same fields + sPart).
+;   poRow - row (sPath, aParts, aChecksumFiles).
 fFindSums(poRow) {
-    poRow.aSums := []
-    sName := fsFileName(poRow.sPath)
+    poRow.aSums := foFindSumsOf(poRow, poRow.sPath)
+    poRow.aPartSums := []
+    for sPart in poRow.aParts
+        if (sPart != poRow.sPath)
+            for oSum in foFindSumsOf(poRow, sPart)
+                oSum.sPart := sPart, poRow.aPartSums.Push(oSum)
+}
+
+; Checksum entries of the folder's checksum files that name one file. Returns [{sAlgorithm, lSingle, sPath,
+; sHash, sCheck, oEntry}].
+;   poRow - row (aChecksumFiles); psFile - full path of the file.
+foFindSumsOf(poRow, psFile) {
+    aFound := []
+    sName := fsFileName(psFile)
     for sSumPath in poRow.aChecksumFiles {
         sSumName := fsFileName(sSumPath)
         sAlgorithm := oExtensionAlgorithms.Get(fsExtension(sSumName, 2), "")
@@ -3711,12 +3743,13 @@ fFindSums(poRow) {
         lSingle := SubStr(sSumName, 1, StrLen(sName) + 1) = sName "." && !InStr(SubStr(sSumName, StrLen(sName) + 2), ".")
         for oEntry in foCachedChecksumFile(sSumPath).aEntries {
             if (oEntry.sStyle = "bare" ? lSingle : fsSumEntryName(oEntry.sName) = sName) {
-                poRow.aSums.Push({sAlgorithm: sAlgorithm, lSingle: lSingle
+                aFound.Push({sAlgorithm: sAlgorithm, lSingle: lSingle
                     , sPath: sSumPath, sHash: StrLower(oEntry.sHash), sCheck: "", oEntry: oEntry})
                 break
             }
         }
     }
+    return aFound
 }
 
 ; Gives the single-file sidecars of a row (<file>.<algorithm>) the creation and modified dates of the
@@ -3726,6 +3759,16 @@ fFindSums(poRow) {
 ; external check is never copied.
 ;   poRow - row with aSums (checked by fVerifySums when that option is on).
 fSyncSumDates(poRow) {
+    for oSum in poRow.aPartSums {   ; single sidecars of the other volumes: dated like their own part
+        if !oSum.lSingle
+            continue
+        oPartInfo := foQueryFile(oSum.sPart), oSumInfo := foQueryFile(oSum.sPath)
+        if (!oPartInfo.lExists || !oSumInfo.lExists
+                || (oSumInfo.tCreatedFiletime = oPartInfo.tCreatedFiletime && oSumInfo.tModifiedFiletime = oPartInfo.tModifiedFiletime))
+            continue
+        if (fsSetTimes(oSum.sPath, oPartInfo.tCreatedFiletime, oPartInfo.tModifiedFiletime) = "")
+            oApp.iSumDatesFixed++
+    }
     aSingles := []
     for oSum in poRow.aSums
         if oSum.lSingle
@@ -3814,15 +3857,38 @@ fVerifySums(poRow) {
         else if !oPosition.Has(oSum.sAlgorithm)
             aAlgorithmKeys.Push(oSum.sAlgorithm), oPosition[oSum.sAlgorithm] := aAlgorithmKeys.Length
     }
-    if !aAlgorithmKeys.Length
-        return
-    sError := ""
-    aDigests := faHashFile(poRow.sPath, aAlgorithmKeys, fsLoc("sbHashing", fsRelativeToRoot(poRow.sPath)), &sError)
-    if (sError = "canceled")
-        return
-    for oSum in poRow.aSums
-        if (oSum.sCheck = "")
-            oSum.sCheck := !IsObject(aDigests) ? "err" : aDigests[oPosition[oSum.sAlgorithm]] = oSum.sHash ? "ok" : "bad"
+    if aAlgorithmKeys.Length {
+        sError := ""
+        aDigests := faHashFile(poRow.sPath, aAlgorithmKeys, fsLoc("sbHashing", fsRelativeToRoot(poRow.sPath)), &sError)
+        if (sError = "canceled")
+            return
+        for oSum in poRow.aSums
+            if (oSum.sCheck = "")
+                oSum.sCheck := !IsObject(aDigests) ? "err" : aDigests[oPosition[oSum.sAlgorithm]] = oSum.sHash ? "ok" : "bad"
+    }
+    ; the other volumes of a set, each read once for the algorithms that name it
+    for sPart in poRow.aParts {
+        if (sPart = poRow.sPath || oApp.lCancel)
+            continue
+        aPartKeys := [], oPartPosition := Map()
+        for oSum in poRow.aPartSums {
+            if (oSum.sPart != sPart)
+                continue
+            if (StrLen(oSum.sHash) != oAlgorithms[oSum.sAlgorithm].iHexLength)
+                oSum.sCheck := "err"
+            else if !oPartPosition.Has(oSum.sAlgorithm)
+                aPartKeys.Push(oSum.sAlgorithm), oPartPosition[oSum.sAlgorithm] := aPartKeys.Length
+        }
+        if !aPartKeys.Length
+            continue
+        sError := ""
+        aDigests := faHashFile(sPart, aPartKeys, fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
+        if (sError = "canceled")
+            return
+        for oSum in poRow.aPartSums
+            if (oSum.sPart = sPart && oSum.sCheck = "")
+                oSum.sCheck := !IsObject(aDigests) ? "err" : aDigests[oPartPosition[oSum.sAlgorithm]] = oSum.sHash ? "ok" : "bad"
+    }
 }
 
 ; Line that replaces a list entry for a new file, in the entry's own style (BSD, SFV, GNU / xxhsum).
@@ -3937,9 +4003,10 @@ fDoSetDate(psWhich) {
             if ((sError := fsSetModifiedTime(sLongPart, tNewest)) != "")
                 aErrors.Push(fsRelativeToRoot(sPart) " — " sError), lOk := false
         }
-        for oSum in oRow.aSums
-            if (oSum.lSingle && (sError := fsSetModifiedTime(fsLongPath(oSum.sPath), tNewest)) != "")
-                aErrors.Push(fsRelativeToRoot(oSum.sPath) " — " sError)
+        for aSumList in [oRow.aSums, oRow.aPartSums]
+            for oSum in aSumList
+                if (oSum.lSingle && (sError := fsSetModifiedTime(fsLongPath(oSum.sPath), tNewest)) != "")
+                    aErrors.Push(fsRelativeToRoot(oSum.sPath) " — " sError)
         if lOk
             oRow.tModified := tNewest, iDone++
         fRefreshLinks(oRow)
@@ -4646,6 +4713,9 @@ fJobFinish(poJob) {
     }
     if lOriginalGone {
         aOldSingles := []
+        for oSum in oRow.aPartSums   ; single sidecars of the other volumes go with them
+            if oSum.lSingle
+                aOldSingles.Push(oSum.sPath)
         for oSum in oRow.aSums {
             if oSum.lSingle
                 aOldSingles.Push(oSum.sPath)
