@@ -36,6 +36,10 @@
 ;           only to set the date from the newest item: the entries of a
 ;           compressed tar are read while decompressing (nothing written to
 ;           disk). Never recompressed, like ISO/IMG/CAB.
+;           "Checksum sidecar…" on a volume set makes ONE sidecar listing every
+;           part: name.7z.001… -> name.7z.000.<ext>, name.part1.rar… ->
+;           name.rar.<ext> (old .rar/.r00 and .zip/.z01 sets: name.rar.<ext>,
+;           name.zip.<ext>); dated like the first part.
 ;    1.4.10: the "Checksum sidecar…" button also gives the other hard links of
 ;           each file a sidecar (same hash, naming the link's own file name,
 ;           same creation and modified dates); a link that already has one of
@@ -1492,8 +1496,9 @@ fShowSidecarMenu(*) {
     oMenu.Show()
 }
 
-; Makes a sidecar (file.ext.<algorithm extension>, dated like the file) for every part of each checked row
-; and for the other hard links of each part; a sidecar that already exists is kept (its dates aligned).
+; Makes a sidecar (file.ext.<algorithm extension>, dated like the file) for each checked row and for the
+; other hard links of its file; a sidecar that already exists is kept (its dates aligned). A volume set gets
+; one sidecar listing all its parts (fMakeVolumeSetSidecar).
 ;   psAlgorithm - oAlgorithms key.
 fDoMakeSidecars(psAlgorithm, *) {
     oApp.sSidecarAlgorithm := psAlgorithm
@@ -1504,42 +1509,46 @@ fDoMakeSidecars(psAlgorithm, *) {
             if oApp.lCancel
                 break
             oRow := oApp.aRows[iIndex]
-            for sPart in oRow.aParts {
-                if oApp.lCancel
-                    break
-                sExtension := oAlgorithms[psAlgorithm].sExtension
-                oPartInfo := foQueryFile(sPart)
-                ; every name of the file: this one first, then its other hard links
-                aNames := [sPart]
-                if (foLinkInfo(sPart).iLinks > 1)
-                    for sLink in faHardLinkPaths(sPart)
-                        if (sLink != sPart)
-                            aNames.Push(sLink)
-                sHash := ""   ; computed once, only when some name lacks a sidecar
-                for sName in aNames {
-                    sSidecar := sName "." sExtension
-                    if foQueryFile(sSidecar).lExists {
-                        iExisting++
-                        fsSetTimes(sSidecar, oPartInfo.tCreatedFiletime, oPartInfo.tModifiedFiletime)
-                        continue
-                    }
-                    if (sHash = "") {
-                        sError := ""
-                        aDigests := faHashFile(sPart, [psAlgorithm], fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
-                        if !IsObject(aDigests) {
-                            if !oApp.lCancel
-                                aErrors.Push(fsRelativeToRoot(sPart) " — " sError)
-                            break
+            if (oRow.aParts.Length > 1)   ; volume set: one sidecar for all the parts
+                fMakeVolumeSetSidecar(oRow, psAlgorithm, aErrors, &iDone, &iExisting)
+            else {
+                for sPart in oRow.aParts {
+                    if oApp.lCancel
+                        break
+                    sExtension := oAlgorithms[psAlgorithm].sExtension
+                    oPartInfo := foQueryFile(sPart)
+                    ; every name of the file: this one first, then its other hard links
+                    aNames := [sPart]
+                    if (foLinkInfo(sPart).iLinks > 1)
+                        for sLink in faHardLinkPaths(sPart)
+                            if (sLink != sPart)
+                                aNames.Push(sLink)
+                    sHash := ""   ; computed once, only when some name lacks a sidecar
+                    for sName in aNames {
+                        sSidecar := sName "." sExtension
+                        if foQueryFile(sSidecar).lExists {
+                            iExisting++
+                            fsSetTimes(sSidecar, oPartInfo.tCreatedFiletime, oPartInfo.tModifiedFiletime)
+                            continue
                         }
-                        sHash := aDigests[1]
+                        if (sHash = "") {
+                            sError := ""
+                            aDigests := faHashFile(sPart, [psAlgorithm], fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
+                            if !IsObject(aDigests) {
+                                if !oApp.lCancel
+                                    aErrors.Push(fsRelativeToRoot(sPart) " — " sError)
+                                break
+                            }
+                            sHash := aDigests[1]
+                        }
+                        sLine := fsNewSidecarLine(psAlgorithm, sHash, fsFileName(sName)) "`n"
+                        if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sLine)) != "") {
+                            aErrors.Push(sSidecar " — " sError)
+                            continue
+                        }
+                        fsSetTimes(sSidecar, oPartInfo.tCreatedFiletime, oPartInfo.tModifiedFiletime)
+                        iDone++
                     }
-                    sLine := fsNewSidecarLine(psAlgorithm, sHash, fsFileName(sName)) "`n"
-                    if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sLine)) != "") {
-                        aErrors.Push(sSidecar " — " sError)
-                        continue
-                    }
-                    fsSetTimes(sSidecar, oPartInfo.tCreatedFiletime, oPartInfo.tModifiedFiletime)
-                    iDone++
                 }
             }
             oRow.aChecksumFiles := faFolderChecksumFiles(oRow.sFolder)
@@ -1553,6 +1562,53 @@ fDoMakeSidecars(psAlgorithm, *) {
     fSaveSettings()
     fSetStatus(fsLoc("sbSidecarsMade", iDone, iExisting, aErrors.Length))
     fShowErrors(aErrors, "errsSidecars")
+}
+
+; One sidecar for a whole volume set (Rafael, 2026-12-08), one line per part in order: name.7z.001… ->
+; name.7z.000.<ext>; name.part1.rar… -> name.rar.<ext>; name.rar + .r00… -> name.rar.<ext>; name.zip + .z01…
+; -> name.zip.<ext>. Dated like the first part. Kept when it already exists (its dates aligned).
+;   poRow - row (aParts in order); psAlgorithm - oAlgorithms key; paErrors - output; piDone/piExisting - counters.
+fMakeVolumeSetSidecar(poRow, psAlgorithm, paErrors, &piDone, &piExisting) {
+    sSidecar := fsVolumeSetSumBase(poRow) "." oAlgorithms[psAlgorithm].sExtension
+    oFirstInfo := foQueryFile(poRow.sPath)
+    if foQueryFile(sSidecar).lExists {
+        piExisting++
+        fsSetTimes(sSidecar, oFirstInfo.tCreatedFiletime, oFirstInfo.tModifiedFiletime)
+        return
+    }
+    sText := ""
+    for sPart in poRow.aParts {
+        if oApp.lCancel
+            return
+        sError := ""
+        aDigests := faHashFile(sPart, [psAlgorithm], fsLoc("sbHashing", fsRelativeToRoot(sPart)), &sError)
+        if !IsObject(aDigests) {
+            if !oApp.lCancel
+                paErrors.Push(fsRelativeToRoot(sPart) " — " sError)
+            return
+        }
+        sText .= fsNewSidecarLine(psAlgorithm, aDigests[1], fsFileName(sPart)) "`n"
+    }
+    if ((sError := fsWriteNewTextFile(fsLongPath(sSidecar), sText)) != "") {
+        paErrors.Push(sSidecar " — " sError)
+        return
+    }
+    fsSetTimes(sSidecar, oFirstInfo.tCreatedFiletime, oFirstInfo.tModifiedFiletime)
+    piDone++
+}
+
+; Path (without the algorithm extension) of the sidecar of a volume set.
+;   poRow - row of a volume set.
+fsVolumeSetSumBase(poRow) {
+    sName := fsFileName(poRow.sPath), sLower := StrLower(sName)
+    if (poRow.sKind = "7zsplit" && (iDot := InStr(sName, ".", , -1)))   ; name.7z.001 -> name.7z.000
+        return poRow.sFolder "" SubStr(sName, 1, iDot) "000"
+    if (SubStr(sLower, -4) = ".rar" && (iPart := InStr(sLower, ".part", , -1))) {   ; name.part01.rar -> name.rar
+        sDigits := SubStr(sName, iPart + 5, StrLen(sName) - 4 - (iPart + 4))
+        if (sDigits != "" && IsDigit(sDigits))
+            return poRow.sFolder "" SubStr(sName, 1, iPart - 1) ".rar"
+    }
+    return poRow.sPath   ; name.rar (+ .r00…), name.zip (+ .z01…): the primary name
 }
 
 ; "?" next to the mode buttons: what the current mode looks for and the extensions it handles.
