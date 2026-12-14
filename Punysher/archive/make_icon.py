@@ -5,7 +5,7 @@
 # pointing up to the mouth, saying the Punycode-style "swear" text.
 #   >= 48 px : balloon "xn--#@$%!" (rendered at 1024 and downscaled)
 #   32-40 px : balloon "xn--!" drawn natively (crisp, readable)
-#   16-24 px : small plaque with pixel "x-!", so the face stays recognizable
+#   16-24 px : same layout as 32 px, balloon shows pixel-drawn "x-!"
 # Usage: python make_icon.py [outdir]  -> Punysher.ico + Punysher-icon-preview.png
 import os, sys
 from PIL import Image, ImageDraw, ImageFont
@@ -59,27 +59,28 @@ def foMedium(z):           # 32-40 px: same proportions, "xn--!" drawn natively
     d.text((z / 2, by0 + bh / 2), "xn--!", font=f, fill=OUT, anchor="mm")
     return img
 
-def foSmall(z):            # 16-24 px: face first, small plaque with pixel "x-!" as a hint
+def foSmall(z):            # 16-24 px: same layout as 32 px, balloon text = pixel "x-!"
     img = Image.new("RGBA", (z, z), (0, 0, 0, 0))
-    cs = round(z * 0.90)
+    cs = round(z * 200 / 256)
     img.alpha_composite(oRef.resize((cs, cs), Image.LANCZOS), ((z - cs) // 2, 0))
-    d = ImageDraw.Draw(img)
-    bh = 6 if z >= 20 else 5                # no black border: glyphs need every pixel
-    bw = 13 if z >= 20 else 11
-    bx0 = (z - bw) // 2; by0 = z - bh
-    d.rectangle([bx0, by0, bx0 + bw - 1, z - 1], fill=YEL)
-    iTop = by0 + 1; iRows = bh - 2          # 4 rows (20-24 px) or 3 rows (16 px)
-    yx = iTop + iRows - 3                   # "x" sits on the baseline, 3x3
-    x = bx0 + (2 if z >= 20 else 1)
-    for i in range(3):
-        d.point((x + i, yx + i), fill=OUT); d.point((x + 2 - i, yx + i), fill=OUT)
-    x += 4                                  # "-" (2 px wide, middle of the x)
-    d.line([(x, yx + 1), (x + 1, yx + 1)], fill=OUT)
-    x += (4 if z >= 20 else 3)              # "!": stem + dot (no gap at 16 px)
-    if iRows >= 4:
-        d.line([(x, iTop), (x, iTop + 1)], fill=OUT); d.point((x, iTop + 3), fill=OUT)
-    else:
-        d.point((x, iTop), fill=OUT); d.point((x, iTop + 2), fill=OUT)
+    d = ImageDraw.Draw(img); bh = round(z * 11 / 32); by0 = z - bh
+    mx = z // 2; my = round(cs * nMouthY)
+    d.polygon([(mx - 1, by0), (mx + 1, by0), (mx, my)], fill=OUT)
+    d.rectangle([0, by0, z - 1, z - 1], fill=YEL, outline=OUT)
+    iTop = by0 + 1; iRows = bh - 2           # 6 rows at 24 px, 4 at 16 px
+    g = 5 if iRows >= 6 else 3               # size of the "x"
+    y0 = iTop + (iRows - g) // 2
+    x = (z - (14 if g == 5 else 8)) // 2     # centre the 14 / 8 px wide "x-!"
+    for i in range(g):                       # "x"
+        d.point((x + i, y0 + i), fill=OUT); d.point((x + g - 1 - i, y0 + i), fill=OUT)
+    x += g + (2 if g == 5 else 1)            # "-"
+    yMid = y0 + g // 2
+    d.line([(x, yMid), (x + (3 if g == 5 else 2) - 1, yMid)], fill=OUT)
+    x += (3 if g == 5 else 2) + (2 if g == 5 else 1)
+    d.line([(x, y0), (x, y0 + g - 3)], fill=OUT)   # "!" stem
+    d.point((x, y0 + g - 1), fill=OUT)             # "!" dot
+    if g == 5:                                     # 2 px wide at 24 px
+        d.line([(x + 1, y0), (x + 1, y0 + g - 3)], fill=OUT); d.point((x + 1, y0 + g - 1), fill=OUT)
     return img
 
 def foIcon(z):
