@@ -47,6 +47,11 @@ def foLarge(iSize):
     d.text(((bx0 + bx1) // 2, (by0 + by1) // 2 + K), sText, font=f, fill=OUT, anchor="mm")
     return img.resize((iSize, iSize), Image.LANCZOS)
 
+def fCutCorners(img, x0, y0, x1, y1):
+    # rounded look at pixel scale: drop the 4 corner pixels of the plaque
+    for p in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+        img.putpixel(p, (0, 0, 0, 0))
+
 def foMedium(z):           # 32-40 px: same proportions, "xn--!" drawn natively
     img = Image.new("RGBA", (z, z), (0, 0, 0, 0))
     cs = round(z * 200 / 256)
@@ -54,7 +59,8 @@ def foMedium(z):           # 32-40 px: same proportions, "xn--!" drawn natively
     d = ImageDraw.Draw(img); bh = round(z * 11 / 32); by0 = z - bh
     mx = z // 2; my = round(cs * nMouthY)
     d.polygon([(mx - 2, by0), (mx + 1, by0), (mx, my)], fill=OUT)
-    d.rounded_rectangle([0, by0, z - 1, z - 1], radius=2, fill=YEL, outline=OUT)
+    d.rectangle([0, by0, z - 1, z - 1], fill=YEL, outline=OUT)
+    fCutCorners(img, 0, by0, z - 1, z - 1)
     f = foFitFont(d, "xn--!", z - 3, bh - 2, bh + 3)
     d.text((z / 2, by0 + bh / 2), "xn--!", font=f, fill=OUT, anchor="mm")
     return img
@@ -67,6 +73,7 @@ def foSmall(z):            # 16-24 px: same layout as 32 px, balloon text = pixe
     mx = z // 2; my = round(cs * nMouthY)
     d.polygon([(mx - 1, by0), (mx + 1, by0), (mx, my)], fill=OUT)
     d.rectangle([0, by0, z - 1, z - 1], fill=YEL, outline=OUT)
+    fCutCorners(img, 0, by0, z - 1, z - 1)
     iTop = by0 + 1; iRows = bh - 2           # 6 rows at 24 px, 4 at 16 px
     g = 5 if iRows >= 6 else 3               # size of the "x"
     y0 = iTop + (iRows - g) // 2
