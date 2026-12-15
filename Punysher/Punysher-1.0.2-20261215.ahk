@@ -64,7 +64,13 @@
 ;                         Safe text maps more look-alikes back to ASCII (Cyrillic
 ;                         palochka ӏ -> l, Greek letters...): "аррӏе.com" now gives
 ;                         "apple.com", it used to keep the ӏ.
-;                         The "replaced" confirmation lists every domain replaced.
+;                         The "replaced" confirmation lists every domain replaced
+;                         (as copied, monospace, Unicode codes of its odd letters,
+;                         -> safe text) and links an incident report saved on the
+;                         Desktop: "Punysher - Incident Report ►yyyy-MM-dd HH꞉mm.txt"
+;                         (UTF-8 BOM; when, source, action, each domain with its
+;                         odd letters + codes + Punycode + replacement, original
+;                         and corrected texts). Rafael's request.
 ;                         Long domains in the popups are broken into lines (max 4,
 ;                         then "…"), never running under the cop icon, now
 ;                         48 px so the balloon shows the full "xn--#@$%!".
@@ -174,6 +180,22 @@ oTexts := Map(
     "alSetBy",     ["set by", "gravado por"],
     "alActive",    ["active window:", "janela ativa:"],
     "alFixed",     ["Clipboard replaced with the safe text", "Área de transferência trocada pelo texto seguro"],
+    "alReport",    ["I left a report on your Desktop:", "Deixei um relatório na sua Área de Trabalho:"],
+    "alReportFail", ["Could not save the report on the Desktop.", "Não consegui salvar o relatório na Área de Trabalho."],
+    "rpTitle",     ["Punysher - Incident Report", "Punysher - Relatório do incidente"],
+    "rpWhen",      ["Date and time:", "Data e hora:"],
+    "rpSource",    ["Source:", "Origem:"],
+    "rpUnknown",   ["unknown", "desconhecida"],
+    "rpAction",    ["Action:", "Ação:"],
+    "rpActionText", ["the user asked to replace the spoofed domains with their safe text.", "o usuário pediu a troca dos domínios adulterados pelo texto seguro."],
+    "rpClipNow",   ["The clipboard now holds the corrected text.", "A área de transferência agora tem o texto corrigido."],
+    "rpDomains",   ["Spoofed domains ({1})", "Domínios adulterados ({1})"],
+    "rpOdd",       ["Odd letters:", "Letras estranhas:"],
+    "rpPuny",      ["Punycode:", "Punycode:"],
+    "rpReadable",  ["Shows as:", "Aparece como:"],
+    "rpFixedTo",   ["Replaced by:", "Trocado por:"],
+    "rpOrig",      ["Original text (as copied)", "Texto original (como foi copiado)"],
+    "rpFixedText", ["Corrected text (now in the clipboard)", "Texto corrigido (agora na área de transferência)"],
     "trayTipRun",  ["Watching the clipboard for spoofed domains. Click the tray icon to open.", "De olho em domínios falsos na área de transferência. Clique no ícone da bandeja para abrir."],
     "versionCopied", ["copied", "copiado"]
 )
@@ -648,6 +670,7 @@ iCopIcon := 48          ; cop icon size in the popups' top-right corner
 sAlertClip := ""        ; clipboard text the alert is about
 sAlertHit := ""         ; the suspicious domain in it
 sAlertSafe := ""        ; its safe ASCII text
+sAlertSource := ""      ; where the copy came from (program / window), for the incident report
 aAlertHits := []        ; ALL suspicious domains found in it (sAlertHit = the first)
 
 ; Where the cop icon comes from: the compiled .exe itself, else Punysher.ico next to the script.
@@ -721,9 +744,10 @@ fsWrapLong(psText, piPerLine, piMaxLines := 4) {
 }
 
 fShowAlert(psClipText, psHit, psSource := "") {
-    global oAlertGui, iPopupW, iCopIcon, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
+    global oAlertGui, iPopupW, iCopIcon, sAlertClip, sAlertHit, sAlertSafe, aAlertHits, sAlertSource
     fCloseAlert()
     sAlertClip := psClipText
+    sAlertSource := psSource
     sAlertHit := psHit
     sAlertSafe := fsSafeText(psHit)
     aAlertHits := faDetectAllSuspicious(psClipText)
@@ -825,10 +849,10 @@ fCloseInfo(*) {
 
 ; Takes the alert down and forgets it, so the same domain alerts again if copied again.
 fClearAlert() {
-    global sLastDetected, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
+    global sLastDetected, sAlertClip, sAlertHit, sAlertSafe, aAlertHits, sAlertSource
     fCloseAlert()
     sLastDetected := ""
-    sAlertClip := "", sAlertHit := "", sAlertSafe := "", aAlertHits := []
+    sAlertClip := "", sAlertHit := "", sAlertSafe := "", aAlertHits := [], sAlertSource := ""
 }
 
 ; Clears the alert when the clipboard no longer holds the text it was about.
@@ -868,7 +892,7 @@ fsClipSource() {
 ; "Yes": put the safe ASCII text in place of the suspicious domain in the clipboard, but only
 ; while the clipboard still holds the text the alert was about.
 fAlertFix() {
-    global lIgnoreClip, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
+    global lIgnoreClip, sAlertClip, sAlertHit, sAlertSafe, aAlertHits, sAlertSource
     fCloseAlert()
     sNow := ""
     try sNow := A_Clipboard
@@ -879,13 +903,124 @@ fAlertFix() {
     sFixed := sAlertClip
     for iPos, sOneHit in aAlertHits          ; every suspicious domain, not only the first
         sFixed := StrReplace(sFixed, sOneHit, fsSafeText(sOneHit), true)
-    sMsg := ""                               ; lists EVERY replaced domain (Rafael), "x -> y" each
-    for iPos, sOneHit in aAlertHits
-        sMsg .= (iPos > 1 ? "`n" : "") fsWrapLong(sOneHit, 38, 3) "`n→ " fsWrapLong(fsSafeText(sOneHit), 36, 3)
+    aHits := aAlertHits.Clone()
+    sReportName := fsWriteReport(sAlertClip, sFixed, aHits, sAlertSource)
     fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
     A_Clipboard := sFixed
-    fNotify(fsLoc("alFixed"), sMsg)
+    fNotifyFixed(aHits, sReportName)
+}
+
+; Distinct non-ASCII characters of a text: "U+0430 U+0440 U+04CF" (plDetailed: "а U+0430 (Cyrillic), ...").
+fsOddCodes(psText, plDetailed := false) {
+    oSeen := Map()
+    sOut := ""
+    for iPos, iCodePoint in faCodePoints(psText) {
+        if (iCodePoint < 0x80 || oSeen.Has(iCodePoint))
+            continue
+        oSeen[iCodePoint] := true
+        sCode := Format("U+{:04X}", iCodePoint)
+        if (plDetailed)
+            sOut .= (sOut != "" ? ", " : "") Chr(iCodePoint) " " sCode " (" fsScriptOf(iCodePoint) ")"
+        else
+            sOut .= (sOut != "" ? " " : "") sCode
+    }
+    return sOut
+}
+
+; Writes "Punysher - Incident Report ►yyyy-MM-dd HH꞉mm.txt" (UTF-8 with BOM) on the Desktop:
+; when, source of the copy, the action, each spoofed domain (odd letters with their Unicode codes,
+; Punycode, replacement) and the original / corrected texts. Returns the file name, "" on failure.
+fsWriteReport(psOrig, psFixed, paHits, psSource) {
+    global sAppName, sAppVersion
+    ; name dated like the Chrome tab shortcuts: "►" + date, "꞉" (U+A789) as the time colon
+    sBase := fsLoc("rpTitle") " ►" FormatTime(, "yyyy-MM-dd HH") Chr(0xA789) FormatTime(, "mm")
+    sName := sBase ".txt"
+    iTry := 1
+    while (FileExist(A_Desktop "\" sName) && iTry < 100)
+        sName := sBase " (" (++iTry) ").txt"
+    sPath := A_Desktop "\" sName
+    if (StrLen(sPath) >= 250 && SubStr(sPath, 1, 4) != "\\?\")        ; long path
+        sPath := (SubStr(sPath, 1, 2) = "\\") ? "\\?\UNC\" SubStr(sPath, 3) : "\\?\" sPath
+
+    fsUnder(psLine, psChar) {
+        sLine := ""
+        loop StrLen(psLine)
+            sLine .= psChar
+        return psLine "`r`n" sLine "`r`n"
+    }
+    fsField(psLabel, psValue) {
+        sPad := psLabel
+        while (StrLen(sPad) < 16)
+            sPad .= " "
+        return sPad " " psValue "`r`n"
+    }
+    sText := fsUnder(fsLoc("rpTitle"), "=") "`r`n"
+    sText .= fsField(fsLoc("rpWhen"), FormatTime(, "yyyy-MM-dd HH:mm:ss"))
+    sText .= fsField(fsLoc("rpSource"), psSource != "" ? psSource : fsLoc("rpUnknown"))
+    sText .= fsField(fsLoc("rpAction"), fsLoc("rpActionText"))
+    sText .= fsField("", fsLoc("rpClipNow")) "`r`n"
+    sText .= fsUnder(Format(fsLoc("rpDomains"), paHits.Length), "-")
+    for iPos, sOneHit in paHits {
+        sUni := fsToUnicode(sOneHit)
+        sText .= iPos ". " sOneHit "`r`n"
+        if (sUni != sOneHit)
+            sText .= "   " fsField(fsLoc("rpReadable"), sUni)
+        sText .= "   " fsField(fsLoc("rpOdd"), fsOddCodes(sUni, true))
+        sText .= "   " fsField(fsLoc("rpPuny"), fsToPunycode(sUni))
+        sText .= "   " fsField(fsLoc("rpFixedTo"), fsSafeText(sOneHit)) "`r`n"
+    }
+    sText .= fsUnder(fsLoc("rpOrig"), "-") StrReplace(StrReplace(psOrig, "`r`n", "`n"), "`n", "`r`n") "`r`n`r`n"
+    sText .= fsUnder(fsLoc("rpFixedText"), "-") StrReplace(StrReplace(psFixed, "`r`n", "`n"), "`n", "`r`n") "`r`n`r`n"
+    sText .= sAppName " " sAppVersion "`r`n"
+    try {
+        oFile := FileOpen(sPath, "w", "UTF-8")          ; "UTF-8" writes the BOM
+        oFile.Write(sText)
+        oFile.Close()
+        return sName
+    }
+    return ""
+}
+
+; Confirmation after "Yes": every replaced domain as it was copied (monospace, with the Unicode
+; codes of its odd letters) -> its safe text, and the name of the report left on the Desktop
+; (click it to open the report). Closes by itself after a while, like the other info popups.
+fNotifyFixed(paHits, psReportName) {
+    global oInfoGui, oAlertGui, iPopupW, iCopIcon, iInfoSeconds
+    fCloseInfo()
+    oInfoGui := foNewPopup(fsLoc("alFixed"), false)
+    iTextW := iPopupW - iCopIcon - 8          ; left of the cop icon
+    aClickables := [oInfoGui["Title"]]
+    for iPos, sOneHit in paHits {
+        sUni := fsToUnicode(sOneHit)
+        oInfoGui.SetFont("s10 Norm", "Consolas")
+        aClickables.Push(oInfoGui.AddText("xm y+" (iPos = 1 ? 8 : 10) " w" iTextW, fsWrapLong(sOneHit != sUni ? sOneHit " = " sUni : sOneHit, 30)))
+        sCodes := fsOddCodes(sUni)
+        if (sCodes != "") {
+            oInfoGui.SetFont("s8 Norm", "Segoe UI")
+            aClickables.Push(oInfoGui.AddText("xm y+1 w" iTextW " c606060", "(" sCodes ")"))
+        }
+        oInfoGui.SetFont("s10 Bold", "Consolas")
+        aClickables.Push(oInfoGui.AddText("xm y+2 w" iTextW " c006000", "→ " fsWrapLong(fsSafeText(sOneHit), 28)))
+    }
+    oInfoGui.SetFont("s9 Norm", "Segoe UI")
+    if (psReportName != "") {
+        aClickables.Push(oInfoGui.AddText("xm y+10 w" iPopupW, fsLoc("alReport")))
+        oReport := oInfoGui.AddText("xm y+2 w" iPopupW " c0050C0", psReportName)
+        oReport.SetFont("underline")
+        oReport.OnEvent("Click", (*) => (fCloseInfo(), fOpenReport(psReportName)))
+    } else {
+        aClickables.Push(oInfoGui.AddText("xm y+10 w" iPopupW " cB00000", fsLoc("alReportFail")))
+    }
+    for iPos, oCtrl in aClickables
+        oCtrl.OnEvent("Click", (*) => (fCloseInfo(), fShowMain()))
+    oInfoGui.OnEvent("Escape", (*) => fCloseInfo())
+    fShowPopup(oInfoGui, oAlertGui)
+    SetTimer(fCloseInfo, -iInfoSeconds * 2000)  ; more to read here: twice the usual time
+}
+
+fOpenReport(psReportName) {
+    try Run('"' A_Desktop "\" psReportName '"')
 }
 
 ; =============================================================================
