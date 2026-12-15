@@ -46,8 +46,12 @@
 ;                         Opening the window no longer pastes any clipboard
 ;                         text: only a Punycode / look-alike domain found in the
 ;                         clipboard is put in the input box (and inspected).
-;                         Input text turns red while it holds a Punycode or
-;                         look-alike domain (checked as you type), black otherwise.
+;                         Input text turns red while it shows a readable
+;                         look-alike domain (not for "xn--", already visible),
+;                         black otherwise; typing shows the Inspect report live.
+;                         Long domains in the popups are broken into lines (max 4,
+;                         then "…"), never running under the cop icon, now
+;                         48 px so the balloon shows the full "xn--#@$%!".
 ;                         Alerts and messages: one own Punysher popup (white
 ;                         box at the bottom-right, above the taskbar, no focus
 ;                         steal, cop icon 32 px top-right) instead of TrayTip /
@@ -487,15 +491,19 @@ fsOpInspect(psInput) {
 }
 
 ; Return the first clipboard token that looks like a spoofed domain, else "".
-fsDetectSuspicious(psText) {
+; plLookAlikeOnly: skip "xn--" tokens (already visibly encoded), report only readable look-alikes.
+fsDetectSuspicious(psText, plLookAlikeOnly := false) {
     oDeconfuse := foDeconfuse()
     ; separators also cut URLs into host parts ("https://xn--x.com/login?a=b" -> "xn--x.com")
     sNorm := RegExReplace(psText, "[\s,;:<>()\[\]{}/\\?#@=&|" . Chr(34) . "']+", "`n")
     for iPos, sTok in StrSplit(sNorm, "`n") {
         if (sTok = "")
             continue
-        if (InStr(StrLower(sTok), "xn--"))
+        if (InStr(StrLower(sTok), "xn--")) {
+            if (plLookAlikeOnly)
+                continue
             return sTok
+        }
         lHasConfusable := false
         lHasAscii := false
         lHasNonAscii := false
@@ -593,6 +601,7 @@ oAlertGui := ""
 oInfoGui := ""
 iInfoSeconds := 6
 iPopupW := 340          ; inner width of the popups
+iCopIcon := 48          ; cop icon size in the popups' top-right corner
 sAlertClip := ""        ; clipboard text the alert is about
 sAlertHit := ""         ; the suspicious domain in it
 sAlertSafe := ""        ; its safe ASCII text
@@ -604,13 +613,13 @@ fsIconSource() {
 
 ; New empty popup with its title line (red with a warning sign for alerts).
 foNewPopup(psTitle, plWarning) {
-    global iPopupW
+    global iPopupW, iCopIcon
     oPopup := Gui("+AlwaysOnTop -Caption +ToolWindow +Border +Owner", "Punysher popup")
     oPopup.BackColor := "FFFFFF"
     oPopup.MarginX := 12
     oPopup.MarginY := 10
     oPopup.SetFont("s10 Bold", "Segoe UI")
-    oPopup.AddText("vTitle xm ym w" (iPopupW - 40) " " (plWarning ? "cB00000" : "c1F3A60"), (plWarning ? "⚠ " : "") psTitle)
+    oPopup.AddText("vTitle xm ym h26 w" (iPopupW - iCopIcon - 8) " " (plWarning ? "cB00000" : "c1F3A60"), (plWarning ? "⚠ " : "") psTitle)
     oPopup.SetFont("s9 Norm", "Segoe UI")
     return oPopup
 }
@@ -618,8 +627,9 @@ foNewPopup(psTitle, plWarning) {
 ; Adds the cop icon (last, so it never shifts the layout) and shows the popup at the bottom-right
 ; of the primary monitor's work area, or just above poBelow when that popup is on screen.
 fShowPopup(poPopup, poBelow := "") {
-    global iPopupW
-    try poPopup.AddPicture("x" (12 + iPopupW - 32) " y8 w32 h32 Icon1", fsIconSource())
+    global iPopupW, iCopIcon
+    ; 48 px frame of the .ico: the cop with the full "xn--#@$%!" balloon (32 px shows only "xn--!")
+    try poPopup.AddPicture("x" (12 + iPopupW - iCopIcon) " y6 w" iCopIcon " h" iCopIcon " Icon1", fsIconSource())
     poPopup.Show("Hide AutoSize")
     iPopupWpx := 0, iPopupHpx := 0
     fGetWindowSize(poPopup.Hwnd, &iPopupWpx, &iPopupHpx)
@@ -642,8 +652,32 @@ fGetWindowSize(phWnd, &piWidth, &piHeight) {
     piHeight := NumGet(oRect, 12, "Int") - NumGet(oRect, 4, "Int")
 }
 
+; Breaks a long unbroken string (Punycode has no spaces, so the label can't wrap it) into lines
+; of piPerLine characters, preferring a break right after "." or "-"; at most piMaxLines lines,
+; the rest cut with "…". Keeps every popup row inside its column, never under the cop icon.
+fsWrapLong(psText, piPerLine, piMaxLines := 4) {
+    sOut := ""
+    sRest := psText
+    iLines := 0
+    while (StrLen(sRest) > piPerLine) {
+        if (++iLines >= piMaxLines)
+            return sOut SubStr(sRest, 1, piPerLine - 1) "…"
+        iCut := piPerLine
+        loop piPerLine // 3 {                       ; look back a little for a nicer break point
+            sCh := SubStr(sRest, piPerLine - A_Index + 1, 1)
+            if (sCh = "." || sCh = "-") {
+                iCut := piPerLine - A_Index + 1
+                break
+            }
+        }
+        sOut .= SubStr(sRest, 1, iCut) "`n"
+        sRest := SubStr(sRest, iCut + 1)
+    }
+    return sOut sRest
+}
+
 fShowAlert(psClipText, psHit, psSource := "") {
-    global oAlertGui, iPopupW, sAlertClip, sAlertHit, sAlertSafe
+    global oAlertGui, iPopupW, iCopIcon, sAlertClip, sAlertHit, sAlertSafe
     fCloseAlert()
     sAlertClip := psClipText
     sAlertHit := psHit
@@ -651,23 +685,24 @@ fShowAlert(psClipText, psHit, psSource := "") {
     sUni := fsToUnicode(psHit)
     lCanFix := (sAlertSafe != psHit)
     iValueW := iPopupW - 94
+    iValueChars := 26           ; Consolas 10 pt chars that stay left of the cop icon (DPI-scaled alike)
 
     oAlertGui := foNewPopup(fsLoc("toastTitle"), true)
     aClickables := [oAlertGui["Title"]]
     aClickables.Push(oAlertGui.AddText("xm y+8 w90", fsLoc("alCopied")))
     oAlertGui.SetFont("s10", "Consolas")
-    aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, psHit))
+    aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(psHit, iValueChars)))
     if (sUni != psHit) {
         oAlertGui.SetFont("s9", "Segoe UI")
         aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alShows")))
         oAlertGui.SetFont("s10", "Consolas")
-        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, sUni))
+        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(sUni, iValueChars)))
     }
     if (lCanFix) {
         oAlertGui.SetFont("s9", "Segoe UI")
         aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alSafe")))
         oAlertGui.SetFont("s10 Bold", "Consolas")
-        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW " c006000", sAlertSafe))
+        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW " c006000", fsWrapLong(sAlertSafe, iValueChars)))
     }
     oAlertGui.SetFont("s9 Norm", "Segoe UI")
     if (psSource != "") {
@@ -702,10 +737,10 @@ fCloseAlert(*) {
 
 ; A plain info message in the Punysher popup (no buttons; closes by itself; click opens the window).
 fNotify(psTitle, psBody) {
-    global oInfoGui, oAlertGui, iPopupW, iInfoSeconds
+    global oInfoGui, oAlertGui, iPopupW, iCopIcon, iInfoSeconds
     fCloseInfo()
     oInfoGui := foNewPopup(psTitle, false)
-    oBody := oInfoGui.AddText("xm y+8 w" iPopupW, psBody)
+    oBody := oInfoGui.AddText("xm y+8 w" (iPopupW - iCopIcon - 8), psBody)
     for iPos, oCtrl in [oInfoGui["Title"], oBody]
         oCtrl.OnEvent("Click", (*) => (fCloseInfo(), fShowMain()))
     oInfoGui.OnEvent("Escape", (*) => fCloseInfo())
@@ -776,7 +811,7 @@ fAlertFix() {
         return
     }
     sFixed := StrReplace(sAlertClip, sAlertHit, sAlertSafe)
-    sMsg := sAlertHit " → " sAlertSafe
+    sMsg := fsWrapLong(sAlertHit, 38, 3) "`n→ " fsWrapLong(sAlertSafe, 36, 3)
     fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
     A_Clipboard := sFixed
@@ -826,7 +861,7 @@ fBuildGui() {
     oInputLbl := oGui.AddText("x10 y10 w300 h18")
     oGui.SetFont("s10", "Consolas")                  ; fixed font: look-alike letters easier to compare
     oInputEdit := oGui.AddEdit("x10 y30 w620 h" iInputH " +Multi +WantReturn -VScroll")
-    oInputEdit.OnEvent("Change", (*) => SetTimer(fUpdateInputColor, -250))   ; recolor after a short typing pause
+    oInputEdit.OnEvent("Change", (*) => SetTimer(fOnInputChange, -250))   ; act after a short typing pause
     oGui.SetFont("s9", "Segoe UI")
 
     aActionBtns := []
@@ -897,15 +932,26 @@ fShowMain() {
     fSetStatus(sHit != "" ? fsLoc("yes") : fsLoc("ready"))
 }
 
-; Input text red while it holds a Punycode / look-alike domain (whole text, not only that
-; part), default black otherwise. Called on typing (debounced) and after the script sets it.
+; Typing in the input box (debounced): recolor it and show the Inspect report live below.
+fOnInputChange() {
+    global oInputEdit, oResultEdit
+    fUpdateInputColor()
+    sInputText := Trim(oInputEdit.Value, " `t`r`n")
+    if (sInputText = "" || StrLen(sInputText) > 2000)
+        return
+    try oResultEdit.Value := fsOpInspect(sInputText)
+}
+
+; Input text red while it shows a READABLE look-alike domain (Unicode letters posing as Latin),
+; the whole text, not only that part; "xn--" Punycode is visibly encoded already, so it stays
+; default black, as does plain text. Called on typing (debounced) and after the script sets it.
 fUpdateInputColor() {
     global oInputEdit
     static lIsRed := false
     if (!oInputEdit)
         return
     sText := oInputEdit.Value
-    lSuspicious := (sText != "" && StrLen(sText) <= 20000 && fsDetectSuspicious(sText) != "")
+    lSuspicious := (sText != "" && StrLen(sText) <= 20000 && fsDetectSuspicious(sText, true) != "")
     if (lSuspicious = lIsRed)
         return
     lIsRed := lSuspicious
