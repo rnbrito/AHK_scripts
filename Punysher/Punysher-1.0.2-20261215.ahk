@@ -66,6 +66,10 @@
 ;                         popup no longer closes after 20 s): it stays until a
 ;                         button is used, and is taken down as soon as the
 ;                         alerted text leaves the clipboard.
+;                         Alert shows the SOURCE of the copy: the program that
+;                         wrote the clipboard (GetClipboardOwner) and the active
+;                         window (program + title) at that moment; both shown
+;                         when they differ (text set by a background program).
 ;    1.0.1 (2026-12-15) - fix compile error "Unexpected reserved word" (variable
 ;                         iN = the `in` operator); all names brought into the
 ;                         naming convention (no single letters, no PUNY_*).
@@ -145,6 +149,9 @@ oTexts := Map(
     "alNo",        ["No", "Não"],
     "alClose",     ["Close", "Fechar"],
     "alOpen",      ["Open Punysher", "Abrir Punysher"],
+    "alSource",    ["Source:", "Origem:"],
+    "alSetBy",     ["set by", "gravado por"],
+    "alActive",    ["active window:", "janela ativa:"],
     "alFixed",     ["Clipboard replaced with the safe text", "Área de transferência trocada pelo texto seguro"],
     "trayTipRun",  ["Punysher is running in the tray.", "Punysher está rodando na bandeja."],
     "versionCopied", ["copied", "copiado"]
@@ -566,7 +573,7 @@ fOnClip(piType) {
     if (sHit = "" || sHit = sLastDetected)
         return
     sLastDetected := sHit
-    fShowAlert(sText, sHit)
+    fShowAlert(sText, sHit, fsClipSource())
 }
 
 ; ASCII "skeleton" of a domain: xn-- labels decoded, look-alike letters mapped back to Latin.
@@ -591,7 +598,7 @@ fsSafeText(psDomain) {
 ; -----------------------------------------------------------------------------
 oAlertGui := ""
 
-fShowAlertPopup(psClipText, psHit) {
+fShowAlertPopup(psClipText, psHit, psSource := "") {
     global oAlertGui
     fCloseAlert()
     sUni := fsToUnicode(psHit)
@@ -620,6 +627,13 @@ fShowAlertPopup(psClipText, psHit) {
         aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alSafe")))
         oAlertGui.SetFont("s10 Bold", "Consolas")
         aClickables.Push(oAlertGui.AddText("x+4 yp-1 w246 c006000", sSafe))
+    }
+    if (psSource != "") {
+        oAlertGui.SetFont("s9 Norm", "Segoe UI")
+        aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alSource")))
+        aClickables.Push(oAlertGui.AddText("x+4 yp w246 c606060", psSource))
+    }
+    if (lCanFix) {
         oAlertGui.SetFont("s9 Norm", "Segoe UI")
         aClickables.Push(oAlertGui.AddText("xm y+8 w340", fsLoc("alAsk")))
         oYesBtn := oAlertGui.AddButton("xm y+8 w84 h26 Default", fsLoc("alYes"))
@@ -664,19 +678,45 @@ sAlertClip := ""        ; clipboard text the last alert was about
 sAlertHit := ""         ; the suspicious domain in it
 sAlertSafe := ""        ; its safe ASCII text
 
-fShowAlert(psClipText, psHit) {
+fShowAlert(psClipText, psHit, psSource := "") {
     global sAlertClip, sAlertHit, sAlertSafe
     sAlertClip := psClipText
     sAlertHit := psHit
     sAlertSafe := fsSafeText(psHit)
-    if (!CToast.flShow(fsAlertToastXml(psHit, fsToUnicode(psHit), sAlertSafe)))
-        fShowAlertPopup(psClipText, psHit)
+    if (!CToast.flShow(fsAlertToastXml(psHit, fsToUnicode(psHit), sAlertSafe, psSource)))
+        fShowAlertPopup(psClipText, psHit, psSource)
+}
+
+; Where the clipboard text came from, read at the moment of the change:
+;   - the clipboard OWNER (GetClipboardOwner: the window that put the data there) -> its program;
+;   - the ACTIVE window (what the user was operating) -> its program + title.
+; Same program: "chrome.exe - <title>". Different (a program wrote the clipboard by itself, or in
+; the background): "set by X.exe · active window: Y.exe - <title>". "" when nothing is known.
+fsClipSource() {
+    sOwnerExe := ""
+    hOwner := DllCall("GetClipboardOwner", "Ptr")
+    if (hOwner)
+        try sOwnerExe := WinGetProcessName("ahk_id " hOwner)     ; hidden owners found too (DetectHiddenWindows on)
+    sActiveExe := "", sActiveTitle := ""
+    try {
+        hActive := WinExist("A")
+        if (hActive) {
+            sActiveExe := WinGetProcessName("ahk_id " hActive)
+            sActiveTitle := WinGetTitle("ahk_id " hActive)
+        }
+    }
+    if (StrLen(sActiveTitle) > 70)
+        sActiveTitle := SubStr(sActiveTitle, 1, 67) "..."
+    sActive := sActiveExe (sActiveTitle != "" ? " - " sActiveTitle : "")
+    if (sOwnerExe = "" || sOwnerExe = sActiveExe)
+        return (sActive != "") ? sActive : sOwnerExe
+    return fsLoc("alSetBy") " " sOwnerExe (sActive != "" ? " · " fsLoc("alActive") " " sActive : "")
 }
 
 ; Toast XML: body click / "Open" = punysher:open, "Yes" = punysher:fix, "No" = system dismiss.
 ; scenario="reminder": no timeout, the toast stays on screen until a button is used (or until
 ; fClearAlertIfStale takes it down because the alerted text left the clipboard).
-fsAlertToastXml(psHit, psUni, psSafe) {
+fsAlertToastXml(psHit, psUni, psSafe, psSource := "") {
     sXml := '<toast launch="punysher:open" activationType="protocol" scenario="reminder">'
           . '<visual><binding template="ToastGeneric">'
           . '<text>' fsXmlEscape(fsLoc("toastTitle")) '</text>'
@@ -688,6 +728,8 @@ fsAlertToastXml(psHit, psUni, psSafe) {
         sLine3 .= (sLine3 != "" ? "`n" : "") fsLoc("alSafe") " " psSafe
     if (sLine3 != "")
         sXml .= '<text>' fsXmlEscape(sLine3) '</text>'
+    if (psSource != "")                 ; small line at the bottom of the toast
+        sXml .= '<text placement="attribution">' fsXmlEscape(fsLoc("alSource") " " psSource) '</text>'
     sXml .= '</binding></visual><actions>'
     if (psSafe != psHit)
         sXml .= '<action content="' fsXmlEscape(fsLoc("alYesToast")) '" activationType="protocol" arguments="punysher:fix"/>'
