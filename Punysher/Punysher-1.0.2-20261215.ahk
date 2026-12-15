@@ -62,6 +62,10 @@
 ;                         running instance; a plain second start replaces it.
 ;                         Detection also splits URLs (/ \ ? # @ = & |), so the
 ;                         host of "https://xn--...com/path" is found by itself.
+;                         Alert has no timeout (toast scenario "reminder"; the
+;                         popup no longer closes after 20 s): it stays until a
+;                         button is used, and is taken down as soon as the
+;                         alerted text leaves the clipboard.
 ;    1.0.1 (2026-12-15) - fix compile error "Unexpected reserved word" (variable
 ;                         iN = the `in` operator); all names brought into the
 ;                         naming convention (no single letters, no PUNY_*).
@@ -549,10 +553,13 @@ fOnClip(piType) {
         lIgnoreClip := false
         return
     }
+    if (piType = 0)
+        fClearAlert()               ; clipboard emptied: the alert has nothing left to warn about
     if (!lMonitor || piType != 1)
         return
     sText := ""
     try sText := A_Clipboard
+    fClearAlertIfStale(sText)       ; the alerted text left the clipboard: take the toast down
     if (sText = "" || StrLen(sText) > 4000)
         return
     sHit := fsDetectSuspicious(sText)
@@ -575,17 +582,17 @@ fsSafeText(psDomain) {
 ;  Alert popup (own window instead of a Windows toast: Windows toasts from
 ;  the tray cannot carry Yes/No buttons, and they vanish silently when
 ;  notifications / Focus assist are off). Bottom-right corner, above the tray,
-;  never steals focus, closes by itself after iAlertSeconds.
+;  never steals focus. No timeout: it stays while the alerted text is in the
+;  clipboard (fClearAlertIfStale closes it once the clipboard changes).
 ;    Yes  : replace the domain in the clipboard with its safe ASCII text.
 ;    No   : just close.
 ;    Open : open the converter (same rule as the tray click).
 ;    Click on the text: same as Open.
 ; -----------------------------------------------------------------------------
 oAlertGui := ""
-iAlertSeconds := 20
 
 fShowAlertPopup(psClipText, psHit) {
-    global oAlertGui, iAlertSeconds
+    global oAlertGui
     fCloseAlert()
     sUni := fsToUnicode(psHit)
     sSafe := fsSafeText(psHit)
@@ -637,13 +644,11 @@ fShowAlertPopup(psClipText, psHit) {
     iAlertH := NumGet(oRect, 12, "Int") - NumGet(oRect, 4, "Int")
     MonitorGetWorkArea(MonitorGetPrimary(), , , &iWorkRight, &iWorkBottom)
     oAlertGui.Show("NoActivate x" (iWorkRight - iAlertW - 12) " y" (iWorkBottom - iAlertH - 12))
-    SetTimer(fCloseAlert, -iAlertSeconds * 1000)
     SoundPlay("*48")     ; the system "exclamation" sound
 }
 
 fCloseAlert(*) {
     global oAlertGui
-    SetTimer(fCloseAlert, 0)
     if (IsObject(oAlertGui)) {
         try oAlertGui.Destroy()
         oAlertGui := ""
@@ -669,8 +674,10 @@ fShowAlert(psClipText, psHit) {
 }
 
 ; Toast XML: body click / "Open" = punysher:open, "Yes" = punysher:fix, "No" = system dismiss.
+; scenario="reminder": no timeout, the toast stays on screen until a button is used (or until
+; fClearAlertIfStale takes it down because the alerted text left the clipboard).
 fsAlertToastXml(psHit, psUni, psSafe) {
-    sXml := '<toast launch="punysher:open" activationType="protocol" duration="long">'
+    sXml := '<toast launch="punysher:open" activationType="protocol" scenario="reminder">'
           . '<visual><binding template="ToastGeneric">'
           . '<text>' fsXmlEscape(fsLoc("toastTitle")) '</text>'
           . '<text>' fsXmlEscape(fsLoc("alCopied") " " psHit) '</text>'
@@ -688,6 +695,22 @@ fsAlertToastXml(psHit, psUni, psSafe) {
     sXml .= '<action content="' fsXmlEscape(fsLoc("alOpen")) '" activationType="protocol" arguments="punysher:open"/>'
           . '</actions><audio src="ms-winsoundevent:Notification.Default"/></toast>'
     return sXml
+}
+
+; Takes the alert (toast and popup) down and forgets it, so the same domain alerts again if copied again.
+fClearAlert() {
+    global sLastDetected, sAlertClip, sAlertHit, sAlertSafe
+    CToast.fHideLast()
+    fCloseAlert()
+    sLastDetected := ""
+    sAlertClip := "", sAlertHit := "", sAlertSafe := ""
+}
+
+; Clears the alert when the clipboard no longer holds the text it was about.
+fClearAlertIfStale(psClipNow) {
+    global sAlertClip
+    if (sAlertClip != "" && psClipNow != sAlertClip)
+        fClearAlert()
 }
 
 fsXmlEscape(psText) {
@@ -709,11 +732,12 @@ fAlertFix() {
         TrayTip(fsLoc("alStale"), sAppName, 0x11)
         return
     }
+    sFixed := StrReplace(sAlertClip, sAlertHit, sAlertSafe)
+    sMsg := sAlertHit " → " sAlertSafe
+    fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
-    A_Clipboard := StrReplace(sAlertClip, sAlertHit, sAlertSafe)
-    TrayTip(sAlertHit " → " sAlertSafe, fsLoc("alFixed"), 0x11)   ; info icon, no sound
-    sLastDetected := ""
-    sAlertClip := "", sAlertHit := "", sAlertSafe := ""
+    A_Clipboard := sFixed
+    TrayTip(sMsg, fsLoc("alFixed"), 0x11)   ; info icon, no sound
 }
 
 ; -----------------------------------------------------------------------------
@@ -728,6 +752,15 @@ fAlertFix() {
 ; -----------------------------------------------------------------------------
 class CToast {
     static sAppId := "Punysher.ClipboardWatch"
+    static oLastToast := ""         ; the toast on screen (kept so it can be taken down)
+    static oLastNotifier := ""
+
+    ; Takes the last toast off the screen / Action Center (no error if already gone).
+    static fHideLast() {
+        if (IsObject(CToast.oLastToast) && IsObject(CToast.oLastNotifier))
+            try ComCall(7, CToast.oLastNotifier, "Ptr", CToast.oLastToast)       ; Hide
+        CToast.oLastToast := "", CToast.oLastNotifier := ""
+    }
 
     static fRegister() {
         sAumidKey := "HKCU\Software\Classes\AppUserModelId\" CToast.sAppId
@@ -767,7 +800,9 @@ class CToast {
             ComCall(8, oNotifier, "Int*", &iSetting := 0)                            ; get_Setting
             if (iSetting != 0)                                                       ; 0 = Enabled
                 return false
+            CToast.fHideLast()                                                       ; one alert at a time
             ComCall(6, oNotifier, "Ptr", oToast)                                     ; Show
+            CToast.oLastToast := oToast, CToast.oLastNotifier := oNotifier
             return true
         } catch {
             return false
