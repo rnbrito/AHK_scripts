@@ -53,7 +53,17 @@
 ;                         box (the domain may be in the middle), selects the
 ;                         domain and flashes it readable <-> Punycode twice so
 ;                         the user sees where it is; the alert says when only
-;                         that part of a longer text would be replaced.
+;                         that part of a longer text would be replaced. Several
+;                         spoofed domains in one copy: the popup lists them (up
+;                         to 3, then "+ N more", never the whole text), Yes
+;                         replaces all of them, the window flashes them one at
+;                         a time (select, swap and back twice, next one), the
+;                         status bar saying "N found" and "2 of 3: domain".
+;                         "Show where" button (bottom row) repeats that flash
+;                         for every suspicious domain in the box, any time.
+;                         Safe text maps more look-alikes back to ASCII (Cyrillic
+;                         palochka ӏ -> l, Greek letters...): "аррӏе.com" now gives
+;                         "apple.com", it used to keep the ӏ.
 ;                         Long domains in the popups are broken into lines (max 4,
 ;                         then "…"), never running under the cop icon, now
 ;                         48 px so the balloon shows the full "xn--#@$%!".
@@ -123,6 +133,8 @@ oTexts := Map(
     "resultLbl",   ["Result:", "Resultado:"],
     "copyBtn",     ["Copy result", "Copiar resultado"],
     "clearBtn",    ["Clear", "Limpar"],
+    "showWhere",   ["Show where", "Mostrar onde"],
+    "noHitHere",   ["No Punycode or look-alike domain in the box.", "Nenhum domínio Punycode ou sósia na caixa."],
     "copied",      ["Result copied to clipboard.", "Resultado copiado."],
     "empty",       ["Type a domain or text first.", "Digite um domínio ou texto primeiro."],
     "ready",       ["Ready.", "Pronto."],
@@ -145,8 +157,13 @@ oTexts := Map(
     "alShows",     ["Shows as:", "Aparece como:"],
     "alSafe",      ["Safe text:", "Texto seguro:"],
     "alAsk",       ["I found this possibly spoofed domain in what you copied. Replace it with the safe text? (Open Punysher for the details.)", "Achei esse domínio possivelmente falso no que você copiou. Troco pelo texto seguro? (Abra o Punysher para ver os detalhes.)"],
+    "alAskMany",   ["I found {1} possibly spoofed domains in what you copied. Replace them with their safe text? (Open Punysher to see where they are.)", "Achei {1} domínios possivelmente falsos no que você copiou. Troco pelos textos seguros? (Abra o Punysher para ver onde eles estão.)"],
+    "alMore",      ["+ {1} more", "+ {1} outros"],
+    "flashCount",  ["Found {1} suspicious domains here: showing each one", "Achei {1} domínios suspeitos aqui: mostrando um por um"],
+    "flashOne",    ["Suspicious domain {1} of {2}: {3}", "Domínio suspeito {1} de {2}: {3}"],
+    "flashDone",   ["{1} suspicious domains shown. `"Show where`" repeats it.", "{1} domínios suspeitos mostrados. `"Mostrar onde`" repete."],
     "alAskInText", ["I found this possibly spoofed domain inside the text you copied. Replace just that part with the safe text? (Open Punysher to see where it is.)", "Achei esse domínio possivelmente falso dentro do texto que você copiou. Troco só essa parte pelo texto seguro? (Abra o Punysher para ver onde ele está.)"],
-    "flashing",    ["Here it is in the copied text: shown as Punycode and back", "Aqui está ele no texto copiado: mostrado em Punycode e de volta"],
+    "flashing",    ["Here it is in the copied text: shown as Punycode and back", "Aqui está no texto copiado: mostrado em Punycode e de volta"],
     "alYes",       ["Yes", "Sim"],
     "alStale",     ["The clipboard changed since the alert: nothing replaced.", "A área de transferência mudou desde o alerta: nada foi trocado."],
     "alNo",        ["No", "Não"],
@@ -407,6 +424,16 @@ foDeconfuse() {
     oCache := Map()
     for sAscii, iCodePoint in foConfusables()
         oCache[iCodePoint] := sAscii
+    ; more look-alikes, only mapped back (never produced by "Make look-alike"), so the
+    ; safe text is plain ASCII: Cyrillic palochka (looks like l), Greek letters, etc.
+    for iCodePoint, sAscii in Map(
+        0x04CF, "l", 0x04C0, "l", 0x0475, "v", 0x051D, "w", 0x0261, "g", 0x0269, "i",
+        0x0131, "i", 0x217C, "l", 0x03BF, "o", 0x03B1, "a", 0x03BD, "v", 0x03C1, "p",
+        0x0391, "A", 0x0392, "B", 0x0395, "E", 0x0396, "Z", 0x0397, "H", 0x0399, "I",
+        0x039A, "K", 0x039C, "M", 0x039D, "N", 0x039F, "O", 0x03A1, "P", 0x03A4, "T",
+        0x03A5, "Y", 0x03A7, "X")
+        if (!oCache.Has(iCodePoint))
+            oCache[iCodePoint] := sAscii
     return oCache
 }
 
@@ -497,9 +524,11 @@ fsOpInspect(psInput) {
          . fsLoc("resSkel") " " sSkeleton
 }
 
-; Return the first clipboard token that looks like a spoofed domain, else "".
+; Every token of the text that looks like a spoofed domain (each once, in order of appearance).
 ; plLookAlikeOnly: skip "xn--" tokens (already visibly encoded), report only readable look-alikes.
-fsDetectSuspicious(psText, plLookAlikeOnly := false) {
+faDetectAllSuspicious(psText, plLookAlikeOnly := false) {
+    aHits := []
+    oSeen := Map()
     oDeconfuse := foDeconfuse()
     ; separators also cut URLs into host parts ("https://xn--x.com/login?a=b" -> "xn--x.com")
     sNorm := RegExReplace(psText, "[\s,;:<>()\[\]{}/\\?#@=&|" . Chr(34) . "']+", "`n")
@@ -507,9 +536,9 @@ fsDetectSuspicious(psText, plLookAlikeOnly := false) {
         if (sTok = "")
             continue
         if (InStr(StrLower(sTok), "xn--")) {
-            if (plLookAlikeOnly)
-                continue
-            return sTok
+            if (!plLookAlikeOnly && !oSeen.Has(sTok))
+                oSeen[sTok] := true, aHits.Push(sTok)
+            continue
         }
         lHasConfusable := false
         lHasAscii := false
@@ -523,10 +552,16 @@ fsDetectSuspicious(psText, plLookAlikeOnly := false) {
             else if (iCodePoint >= 0x80)
                 lHasNonAscii := true
         }
-        if (lHasConfusable && (lHasDot || (lHasAscii && lHasNonAscii)))
-            return sTok
+        if (lHasConfusable && (lHasDot || (lHasAscii && lHasNonAscii)) && !oSeen.Has(sTok))
+            oSeen[sTok] := true, aHits.Push(sTok)
     }
-    return ""
+    return aHits
+}
+
+; The first token that looks like a spoofed domain, else "".
+fsDetectSuspicious(psText, plLookAlikeOnly := false) {
+    aHits := faDetectAllSuspicious(psText, plLookAlikeOnly)
+    return aHits.Length ? aHits[1] : ""
 }
 
 ; =============================================================================
@@ -612,6 +647,7 @@ iCopIcon := 48          ; cop icon size in the popups' top-right corner
 sAlertClip := ""        ; clipboard text the alert is about
 sAlertHit := ""         ; the suspicious domain in it
 sAlertSafe := ""        ; its safe ASCII text
+aAlertHits := []        ; ALL suspicious domains found in it (sAlertHit = the first)
 
 ; Where the cop icon comes from: the compiled .exe itself, else Punysher.ico next to the script.
 fsIconSource() {
@@ -684,32 +720,49 @@ fsWrapLong(psText, piPerLine, piMaxLines := 4) {
 }
 
 fShowAlert(psClipText, psHit, psSource := "") {
-    global oAlertGui, iPopupW, iCopIcon, sAlertClip, sAlertHit, sAlertSafe
+    global oAlertGui, iPopupW, iCopIcon, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
     fCloseAlert()
     sAlertClip := psClipText
     sAlertHit := psHit
     sAlertSafe := fsSafeText(psHit)
-    sUni := fsToUnicode(psHit)
-    lCanFix := (sAlertSafe != psHit)
+    aAlertHits := faDetectAllSuspicious(psClipText)
+    if (!aAlertHits.Length)
+        aAlertHits := [psHit]
+    lCanFix := false
+    for iPos, sOneHit in aAlertHits
+        if (fsSafeText(sOneHit) != sOneHit)
+            lCanFix := true
     iValueW := iPopupW - 94
     iValueChars := 26           ; Consolas 10 pt chars that stay left of the cop icon (DPI-scaled alike)
+    iShowMax := 3               ; domains listed in the popup; the rest only counted
 
     oAlertGui := foNewPopup(fsLoc("toastTitle"), true)
     aClickables := [oAlertGui["Title"]]
-    aClickables.Push(oAlertGui.AddText("xm y+8 w90", fsLoc("alCopied")))
-    oAlertGui.SetFont("s10", "Consolas")
-    aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(psHit, iValueChars)))
-    if (sUni != psHit) {
-        oAlertGui.SetFont("s9", "Segoe UI")
-        aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alShows")))
+    ; only the suspicious domains are shown, never the whole copied text
+    for iPos, sOneHit in aAlertHits {
+        if (iPos > iShowMax) {
+            oAlertGui.SetFont("s9 Norm", "Segoe UI")
+            aClickables.Push(oAlertGui.AddText("xm+94 y+6 w" iValueW " c606060", Format(fsLoc("alMore"), aAlertHits.Length - iShowMax)))
+            break
+        }
+        sUni := fsToUnicode(sOneHit)
+        sSafe := fsSafeText(sOneHit)
+        oAlertGui.SetFont("s9 Norm", "Segoe UI")
+        aClickables.Push(oAlertGui.AddText("xm y+" (iPos = 1 ? 8 : 10) " w90", fsLoc("alCopied")))
         oAlertGui.SetFont("s10", "Consolas")
-        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(sUni, iValueChars)))
-    }
-    if (lCanFix) {
-        oAlertGui.SetFont("s9", "Segoe UI")
-        aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alSafe")))
-        oAlertGui.SetFont("s10 Bold", "Consolas")
-        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW " c006000", fsWrapLong(sAlertSafe, iValueChars)))
+        aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(sOneHit, iValueChars)))
+        if (sUni != sOneHit) {
+            oAlertGui.SetFont("s9", "Segoe UI")
+            aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alShows")))
+            oAlertGui.SetFont("s10", "Consolas")
+            aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW, fsWrapLong(sUni, iValueChars)))
+        }
+        if (sSafe != sOneHit) {
+            oAlertGui.SetFont("s9", "Segoe UI")
+            aClickables.Push(oAlertGui.AddText("xm y+4 w90", fsLoc("alSafe")))
+            oAlertGui.SetFont("s10 Bold", "Consolas")
+            aClickables.Push(oAlertGui.AddText("x+4 yp-1 w" iValueW " c006000", fsWrapLong(sSafe, iValueChars)))
+        }
     }
     oAlertGui.SetFont("s9 Norm", "Segoe UI")
     if (psSource != "") {
@@ -718,8 +771,11 @@ fShowAlert(psClipText, psHit, psSource := "") {
     }
     if (lCanFix) {
         ; the domain may sit inside a longer copied text: say that only that part is replaced
-        sAskKey := (Trim(psClipText, " `t`r`n") = psHit) ? "alAsk" : "alAskInText"
-        aClickables.Push(oAlertGui.AddText("xm y+8 w" iPopupW, fsLoc(sAskKey)))
+        if (aAlertHits.Length > 1)
+            sAsk := Format(fsLoc("alAskMany"), aAlertHits.Length)
+        else
+            sAsk := fsLoc((Trim(psClipText, " `t`r`n") = psHit) ? "alAsk" : "alAskInText")
+        aClickables.Push(oAlertGui.AddText("xm y+8 w" iPopupW, sAsk))
         oYesBtn := oAlertGui.AddButton("xm y+8 w84 h26 Default", fsLoc("alYes"))
         oYesBtn.OnEvent("Click", (*) => fAlertFix())
         oNoBtn := oAlertGui.AddButton("x+6 w84 h26", fsLoc("alNo"))
@@ -768,10 +824,10 @@ fCloseInfo(*) {
 
 ; Takes the alert down and forgets it, so the same domain alerts again if copied again.
 fClearAlert() {
-    global sLastDetected, sAlertClip, sAlertHit, sAlertSafe
+    global sLastDetected, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
     fCloseAlert()
     sLastDetected := ""
-    sAlertClip := "", sAlertHit := "", sAlertSafe := ""
+    sAlertClip := "", sAlertHit := "", sAlertSafe := "", aAlertHits := []
 }
 
 ; Clears the alert when the clipboard no longer holds the text it was about.
@@ -811,7 +867,7 @@ fsClipSource() {
 ; "Yes": put the safe ASCII text in place of the suspicious domain in the clipboard, but only
 ; while the clipboard still holds the text the alert was about.
 fAlertFix() {
-    global lIgnoreClip, sAlertClip, sAlertHit, sAlertSafe
+    global lIgnoreClip, sAlertClip, sAlertHit, sAlertSafe, aAlertHits
     fCloseAlert()
     sNow := ""
     try sNow := A_Clipboard
@@ -819,8 +875,12 @@ fAlertFix() {
         fNotify(sAppName, fsLoc("alStale"))
         return
     }
-    sFixed := StrReplace(sAlertClip, sAlertHit, sAlertSafe)
+    sFixed := sAlertClip
+    for iPos, sOneHit in aAlertHits          ; every suspicious domain, not only the first
+        sFixed := StrReplace(sFixed, sOneHit, fsSafeText(sOneHit), true)
     sMsg := fsWrapLong(sAlertHit, 38, 3) "`n→ " fsWrapLong(sAlertSafe, 36, 3)
+    if (aAlertHits.Length > 1)
+        sMsg .= "`n" Format(fsLoc("alMore"), aAlertHits.Length - 1)
     fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
     A_Clipboard := sFixed
@@ -845,6 +905,7 @@ oResultLbl := ""
 oResultEdit := ""
 oCopyBtn := ""
 oClearBtn := ""
+oShowBtn := ""
 oLangList := ""
 oStatusBar := ""
 sCurMsg := ""
@@ -859,7 +920,7 @@ iStatusH := 23
 
 fBuildGui() {
     global oGui, oInputLbl, oInputEdit, aActionBtns, oResultLbl, oResultEdit
-    global oCopyBtn, oClearBtn, oLangList, oStatusBar, sAppName, sLang
+    global oCopyBtn, oClearBtn, oShowBtn, oLangList, oStatusBar, sAppName, sLang
     global iGuiMargin, iGuiGap, iBtnH, iInputH
     oGui := Gui("+Resize +MinSize560x380", sAppName)
     oGui.SetFont("s9", "Segoe UI")
@@ -889,6 +950,8 @@ fBuildGui() {
     oCopyBtn.OnEvent("Click", (*) => fCopy())
     oClearBtn := oGui.AddButton("x146 y350 w90 h" iBtnH)
     oClearBtn.OnEvent("Click", (*) => fClear())
+    oShowBtn := oGui.AddButton("x242 y350 w110 h" iBtnH)     ; flashes the suspicious domains again
+    oShowBtn.OnEvent("Click", (*) => fShowWhere())
     ; language selector in the bottom-right corner, no label (same as the other scripts)
     oLangList := oGui.AddDropDownList("x520 y351 w110", ["English", "Português"])
     oLangList.Value := (sLang = "pt") ? 2 : 1
@@ -902,7 +965,7 @@ fBuildGui() {
 
 ; Sets every text of the window (and the tray menu) in the current language.
 fApplyTexts() {
-    global oGui, oInputLbl, aActionBtns, oResultLbl, oCopyBtn, oClearBtn
+    global oGui, oInputLbl, aActionBtns, oResultLbl, oCopyBtn, oClearBtn, oShowBtn
     oGui.Title := fsLoc("title")
     oInputLbl.Text := fsLoc("inputLbl")
     for iPos, sKey in ["toPuny", "toUni", "makeLook", "inspect"]
@@ -910,6 +973,7 @@ fApplyTexts() {
     oResultLbl.Text := fsLoc("resultLbl")
     oCopyBtn.Text := fsLoc("copyBtn")
     oClearBtn.Text := fsLoc("clearBtn")
+    oShowBtn.Text := fsLoc("showWhere")
 }
 
 ; Open (build if needed). The input box is filled ONLY when the clipboard holds a Punycode
@@ -923,9 +987,10 @@ fShowMain() {
         fBuildGui()
     sClip := ""
     try sClip := A_Clipboard
-    sHit := ""
+    aHits := []
     if (sClip != "" && StrLen(sClip) <= 4000)
-        sHit := fsDetectSuspicious(sClip)
+        aHits := faDetectAllSuspicious(sClip)
+    sHit := aHits.Length ? aHits[1] : ""
     if (sHit != "") {
         oInputEdit.Value := sClip
         oResultEdit.Value := fsOpInspect(sHit)
@@ -940,56 +1005,100 @@ fShowMain() {
     try oInputEdit.Focus()
     if (sHit != "") {
         fSelectInInput(sHit)
-        fFlashHit(sHit)
+        fFlashHits(aHits)
     } else {
         fSetStatus(fsLoc("ready"))
     }
 }
 
-; Shows where the suspicious domain is: swaps it in place to its other form (readable <->
-; Punycode) and back, twice, ~0.7 s each, with the box read-only meanwhile; then the box is
-; released with the original text and the domain selected.
-fFlashHit(psHit) {
+; Shows where the suspicious domains are, ONE AT A TIME: the first is selected, swapped to its
+; other form (readable <-> Punycode) and back, twice (~0.7 s each); then the second, the third...
+; The status bar says how many were found and which one is being shown ("2 of 3: ...").
+; The box is read-only meanwhile; at the end it is released with the original text and the
+; first domain selected.
+fFlashHits(paHits) {
     global oInputEdit
-    static aForms := [], iStep := 0, iStart := 0
-    if (psHit = "") {                                   ; timer tick
+    static aTexts := [], aSel := [], aStatus := [], iStep := 0
+    if (!IsObject(paHits)) {                            ; timer tick
         iStep += 1
-        if (iStep > aForms.Length) {
+        if (iStep > aTexts.Length) {
             SetTimer(fFlashTick, 0)
             try {
                 oInputEdit.Opt("-ReadOnly")
                 fUpdateInputColor()
-                fSetStatus(fsLoc("yes"))
+                if (aSel.Length) {                       ; leave the first domain selected
+                    SendMessage(0x00B1, aSel[1][1], aSel[1][2], oInputEdit)   ; EM_SETSEL
+                    SendMessage(0x00B7, 0, 0, oInputEdit)                    ; EM_SCROLLCARET
+                }
+                fSetStatus(aTexts.Length > 5 ? Format(fsLoc("flashDone"), aStatus.Length // 5) : fsLoc("yes"))
             }
             return
         }
         try {
-            sOld := aForms[iStep = 1 ? aForms.Length : iStep - 1]
-            sNew := aForms[iStep]
-            sText := oInputEdit.Value
-            if (SubStr(sText, iStart, StrLen(sOld)) != sOld)
-                return
-            oInputEdit.Value := SubStr(sText, 1, iStart - 1) sNew SubStr(sText, iStart + StrLen(sOld))
-            SendMessage(0x00B1, iStart - 1, iStart - 1 + StrLen(sNew), oInputEdit)   ; EM_SETSEL
-            SendMessage(0x00B7, 0, 0, oInputEdit)                                    ; EM_SCROLLCARET
+            oInputEdit.Value := aTexts[iStep]
+            SendMessage(0x00B1, aSel[iStep][1], aSel[iStep][2], oInputEdit)   ; EM_SETSEL
+            SendMessage(0x00B7, 0, 0, oInputEdit)                            ; EM_SCROLLCARET
+            fSetStatus(aStatus[iStep])
         }
         return
     }
-    sOther := InStr(StrLower(psHit), "xn--") ? fsToUnicode(psHit) : fsToPunycode(psHit)
-    iStart := InStr(oInputEdit.Value, psHit, true)
-    if (sOther = psHit || !iStart) {
+    sOrig := oInputEdit.Value
+    aTexts := [], aSel := [], aStatus := []
+    iCount := paHits.Length
+    for iPos, sOneHit in paHits {
+        iAt := InStr(sOrig, sOneHit, true) - 1
+        if (iAt < 0)
+            continue
+        sOther := InStr(StrLower(sOneHit), "xn--") ? fsToUnicode(sOneHit) : fsToPunycode(sOneHit)
+        aSelOrig := [iAt, iAt + StrLen(sOneHit)]
+        if (iCount > 1)
+            sMsg := Format(fsLoc("flashOne"), iPos, iCount, sOneHit)
+        else
+            sMsg := fsLoc("flashing")
+        ; step 1: original text, this domain selected (shows which one comes next)
+        aTexts.Push(sOrig), aSel.Push(aSelOrig), aStatus.Push(sMsg)
+        if (sOther != sOneHit) {
+            ; only THIS domain swaps, the rest of the text stays as typed (it starts at iAt)
+            sSwapped := StrReplace(sOrig, sOneHit, sOther, true, , 1)   ; only this occurrence; rest untouched
+            aSelSwap := [iAt, iAt + StrLen(sOther)]
+            loop 2 {
+                aTexts.Push(sSwapped), aSel.Push(aSelSwap), aStatus.Push(sMsg)
+                aTexts.Push(sOrig), aSel.Push(aSelOrig), aStatus.Push(sMsg)
+            }
+        } else {
+            loop 4
+                aTexts.Push(sOrig), aSel.Push(aSelOrig), aStatus.Push(sMsg)
+        }
+    }
+    if (!aTexts.Length) {
         fSetStatus(fsLoc("yes"))
         return
     }
-    aForms := [sOther, psHit, sOther, psHit]        ; last one restores the original text
     iStep := 0
     oInputEdit.Opt("+ReadOnly")
-    fSetStatus(fsLoc("flashing"))
+    fSetStatus(iCount > 1 ? Format(fsLoc("flashCount"), iCount) : fsLoc("flashing"))
     SetTimer(fFlashTick, 700)
 }
 
 fFlashTick() {
-    fFlashHit("")
+    fFlashHits("")
+}
+
+; "Show where" button: flashes again every Punycode / look-alike domain found in the input box
+; (same emphasis as when the window opens). Ignored while a flash is already running.
+fShowWhere() {
+    global oInputEdit, oResultEdit
+    if (ControlGetStyle(oInputEdit) & 0x800)            ; ES_READONLY: a flash is running
+        return
+    aHits := faDetectAllSuspicious(oInputEdit.Value)
+    if (!aHits.Length) {
+        fSetStatus(fsLoc("noHitHere"))
+        return
+    }
+    oResultEdit.Value := fsOpInspect(aHits[1])
+    try oInputEdit.Focus()
+    fSelectInInput(aHits[1])
+    fFlashHits(aHits)
 }
 
 ; Typing in the input box (debounced): recolor it and show the Inspect report live below.
@@ -1086,7 +1195,7 @@ fOnLang(poCtrl, *) {
 
 fOnSize(poGui, piMinMax, piWidth, piHeight) {
     global oInputLbl, oInputEdit, aActionBtns, oResultLbl, oResultEdit
-    global oCopyBtn, oClearBtn, oLangList, oStatusBar
+    global oCopyBtn, oClearBtn, oShowBtn, oLangList, oStatusBar
     global iGuiMargin, iGuiGap, iBtnH, iInputH, iFooterH, iStatusH
     if (piMinMax = -1)
         return
@@ -1116,6 +1225,8 @@ fOnSize(poGui, piMinMax, piWidth, piHeight) {
     oCopyBtn.Move(iGuiMargin, iFootY)
     oCopyBtn.GetPos(, , &iCopyW)
     oClearBtn.Move(iGuiMargin + iCopyW + iGuiGap, iFootY)
+    oClearBtn.GetPos(, , &iClearW)
+    oShowBtn.Move(iGuiMargin + iCopyW + iClearW + 2 * iGuiGap, iFootY)
     ; dropdown in the corner, vertically centred on the button row
     oLangList.GetPos(, , &iLangW, &iLangH)
     oLangList.Move(piWidth - iGuiMargin - iLangW, iFootY + (iBtnH - iLangH) // 2)
