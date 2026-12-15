@@ -64,6 +64,7 @@
 ;                         Safe text maps more look-alikes back to ASCII (Cyrillic
 ;                         palochka ӏ -> l, Greek letters...): "аррӏе.com" now gives
 ;                         "apple.com", it used to keep the ӏ.
+;                         The "replaced" confirmation lists every domain replaced.
 ;                         Long domains in the popups are broken into lines (max 4,
 ;                         then "…"), never running under the cop icon, now
 ;                         48 px so the balloon shows the full "xn--#@$%!".
@@ -878,9 +879,9 @@ fAlertFix() {
     sFixed := sAlertClip
     for iPos, sOneHit in aAlertHits          ; every suspicious domain, not only the first
         sFixed := StrReplace(sFixed, sOneHit, fsSafeText(sOneHit), true)
-    sMsg := fsWrapLong(sAlertHit, 38, 3) "`n→ " fsWrapLong(sAlertSafe, 36, 3)
-    if (aAlertHits.Length > 1)
-        sMsg .= "`n" Format(fsLoc("alMore"), aAlertHits.Length - 1)
+    sMsg := ""                               ; lists EVERY replaced domain (Rafael), "x -> y" each
+    for iPos, sOneHit in aAlertHits
+        sMsg .= (iPos > 1 ? "`n" : "") fsWrapLong(sOneHit, 38, 3) "`n→ " fsWrapLong(fsSafeText(sOneHit), 36, 3)
     fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
     A_Clipboard := sFixed
