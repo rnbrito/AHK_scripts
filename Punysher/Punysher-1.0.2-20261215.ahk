@@ -65,7 +65,7 @@
 ;                         palochka ӏ -> l, Greek letters...): "аррӏе.com" now gives
 ;                         "apple.com", it used to keep the ӏ.
 ;                         The "replaced" confirmation lists every domain replaced
-;                         (as copied, monospace, Unicode codes of its odd letters,
+;                         (readable form in monospace, "(xn--...)" Punycode,
 ;                         -> safe text) and links an incident report saved on the
 ;                         Desktop: "Punysher - Incident Report ►yyyy-MM-dd HH꞉mm.txt"
 ;                         (UTF-8 BOM; when, source, action, each domain with its
@@ -191,8 +191,7 @@ oTexts := Map(
     "rpClipNow",   ["The clipboard now holds the corrected text.", "A área de transferência agora tem o texto corrigido."],
     "rpDomains",   ["Spoofed domains ({1})", "Domínios adulterados ({1})"],
     "rpOdd",       ["Odd letters:", "Letras estranhas:"],
-    "rpPuny",      ["Punycode:", "Punycode:"],
-    "rpReadable",  ["Shows as:", "Aparece como:"],
+    "rpCopiedAs",  ["Copied as:", "Copiado como:"],
     "rpFixedTo",   ["Replaced by:", "Trocado por:"],
     "rpOrig",      ["Original text (as copied)", "Texto original (como foi copiado)"],
     "rpFixedText", ["Corrected text (now in the clipboard)", "Texto corrigido (agora na área de transferência)"],
@@ -963,11 +962,11 @@ fsWriteReport(psOrig, psFixed, paHits, psSource) {
     sText .= fsUnder(Format(fsLoc("rpDomains"), paHits.Length), "-")
     for iPos, sOneHit in paHits {
         sUni := fsToUnicode(sOneHit)
-        sText .= iPos ". " sOneHit "`r`n"
+        sPuny := fsToPunycode(sUni)
+        sText .= iPos ". " sUni (sPuny != sUni ? "  (" sPuny ")" : "") "`r`n"
         if (sUni != sOneHit)
-            sText .= "   " fsField(fsLoc("rpReadable"), sUni)
+            sText .= "   " fsField(fsLoc("rpCopiedAs"), sOneHit)
         sText .= "   " fsField(fsLoc("rpOdd"), fsOddCodes(sUni, true))
-        sText .= "   " fsField(fsLoc("rpPuny"), fsToPunycode(sUni))
         sText .= "   " fsField(fsLoc("rpFixedTo"), fsSafeText(sOneHit)) "`r`n"
     }
     sText .= fsUnder(fsLoc("rpOrig"), "-") StrReplace(StrReplace(psOrig, "`r`n", "`n"), "`n", "`r`n") "`r`n`r`n"
@@ -982,8 +981,8 @@ fsWriteReport(psOrig, psFixed, paHits, psSource) {
     return ""
 }
 
-; Confirmation after "Yes": every replaced domain as it was copied (monospace, with the Unicode
-; codes of its odd letters) -> its safe text, and the name of the report left on the Desktop
+; Confirmation after "Yes": every replaced domain in its readable form (monospace), its Punycode
+; in parentheses, -> its safe text, and the name of the report left on the Desktop
 ; (click it to open the report). Closes by itself after a while, like the other info popups.
 fNotifyFixed(paHits, psReportName) {
     global oInfoGui, oAlertGui, iPopupW, iCopIcon, iInfoSeconds
@@ -994,12 +993,8 @@ fNotifyFixed(paHits, psReportName) {
     for iPos, sOneHit in paHits {
         sUni := fsToUnicode(sOneHit)
         oInfoGui.SetFont("s10 Norm", "Consolas")
-        aClickables.Push(oInfoGui.AddText("xm y+" (iPos = 1 ? 8 : 10) " w" iTextW, fsWrapLong(sOneHit != sUni ? sOneHit " = " sUni : sOneHit, 30)))
-        sCodes := fsOddCodes(sUni)
-        if (sCodes != "") {
-            oInfoGui.SetFont("s8 Norm", "Segoe UI")
-            aClickables.Push(oInfoGui.AddText("xm y+1 w" iTextW " c606060", "(" sCodes ")"))
-        }
+        sPuny := fsToPunycode(sUni)                 ; readable form with its Punycode in front (Rafael)
+        aClickables.Push(oInfoGui.AddText("xm y+" (iPos = 1 ? 8 : 10) " w" iTextW, fsWrapLong(sUni (sPuny != sUni ? " (" sPuny ")" : ""), 38, 3)))
         oInfoGui.SetFont("s10 Bold", "Consolas")
         aClickables.Push(oInfoGui.AddText("xm y+2 w" iTextW " c006000", "→ " fsWrapLong(fsSafeText(sOneHit), 28)))
     }
