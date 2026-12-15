@@ -70,6 +70,12 @@
 ;                         wrote the clipboard (GetClipboardOwner) and the active
 ;                         window (program + title) at that moment; both shown
 ;                         when they differ (text set by a background program).
+;                         All messages (start, "replaced", "clipboard changed")
+;                         use the same Punysher toast instead of TrayTip, with
+;                         the cop logo (Punysher-toast.png, 96 px, embedded by
+;                         FileInstall, copied to %AppData%\Punysher) beside the
+;                         text and in the toast header; the popup shows it 32 px
+;                         in its top-right corner.
 ;    1.0.1 (2026-12-15) - fix compile error "Unexpected reserved word" (variable
 ;                         iN = the `in` operator); all names brought into the
 ;                         naming convention (no single letters, no PUNY_*).
@@ -153,7 +159,7 @@ oTexts := Map(
     "alSetBy",     ["set by", "gravado por"],
     "alActive",    ["active window:", "janela ativa:"],
     "alFixed",     ["Clipboard replaced with the safe text", "Área de transferência trocada pelo texto seguro"],
-    "trayTipRun",  ["Punysher is running in the tray.", "Punysher está rodando na bandeja."],
+    "trayTipRun",  ["Watching the clipboard for spoofed domains. Click the tray icon to open.", "De olho em domínios falsos na área de transferência. Clique no ícone da bandeja para abrir."],
     "versionCopied", ["copied", "copiado"]
 )
 
@@ -610,7 +616,7 @@ fShowAlertPopup(psClipText, psHit, psSource := "") {
     oAlertGui.MarginX := 12
     oAlertGui.MarginY := 10
     oAlertGui.SetFont("s10 Bold", "Segoe UI")
-    oTitle := oAlertGui.AddText("xm ym w340 cB00000", "⚠ " fsLoc("toastTitle"))
+    oTitle := oAlertGui.AddText("xm ym w300 cB00000", "⚠ " fsLoc("toastTitle"))
     oAlertGui.SetFont("s9 Norm", "Segoe UI")
     aClickables := [oTitle]
     aClickables.Push(oAlertGui.AddText("xm y+6 w90", fsLoc("alCopied")))
@@ -649,6 +655,8 @@ fShowAlertPopup(psClipText, psHit, psSource := "") {
     for iPos, oCtrl in aClickables
         oCtrl.OnEvent("Click", (*) => (fCloseAlert(), fShowMain()))
     oAlertGui.OnEvent("Escape", (*) => fCloseAlert())
+    if (FileExist(sToastLogo))      ; the cop, small, in the top-right corner (added last: no layout shift)
+        oAlertGui.AddPicture("x" (12 + 340 - 32) " y8 w32 h32", sToastLogo)
 
     ; place it at the bottom-right of the primary monitor's work area (above the taskbar)
     oAlertGui.Show("Hide AutoSize")
@@ -718,7 +726,7 @@ fsClipSource() {
 ; fClearAlertIfStale takes it down because the alerted text left the clipboard).
 fsAlertToastXml(psHit, psUni, psSafe, psSource := "") {
     sXml := '<toast launch="punysher:open" activationType="protocol" scenario="reminder">'
-          . '<visual><binding template="ToastGeneric">'
+          . '<visual><binding template="ToastGeneric">' fsToastLogoXml()
           . '<text>' fsXmlEscape(fsLoc("toastTitle")) '</text>'
           . '<text>' fsXmlEscape(fsLoc("alCopied") " " psHit) '</text>'
     sLine3 := ""
@@ -755,6 +763,40 @@ fClearAlertIfStale(psClipNow) {
         fClearAlert()
 }
 
+; -----------------------------------------------------------------------------
+;  Every Punysher message goes through the same Punysher toast (name + cop icon
+;  in the header, cop logo beside the text); TrayTip only when Windows refuses it.
+; -----------------------------------------------------------------------------
+sToastLogo := A_AppData "\Punysher\Punysher-toast.png"
+
+; Puts the 96 px cop picture where Windows can read it (embedded in the .exe by Ahk2Exe).
+fPrepareToastLogo() {
+    global sToastLogo
+    try {
+        DirCreate(A_AppData "\Punysher")
+        FileInstall("Punysher-toast.png", sToastLogo, 1)
+    }
+}
+
+; The cop logo element of a toast ("" when the picture is missing).
+fsToastLogoXml() {
+    global sToastLogo
+    if (!FileExist(sToastLogo))
+        return ""
+    return '<image placement="appLogoOverride" src="' fsXmlEscape("file:///" StrReplace(sToastLogo, "\", "/")) '"/>'
+}
+
+; A plain info message in the Punysher toast (no buttons; click opens the window).
+fNotify(psTitle, psBody) {
+    sXml := '<toast launch="punysher:open" activationType="protocol">'
+          . '<visual><binding template="ToastGeneric">' fsToastLogoXml()
+          . '<text>' fsXmlEscape(psTitle) '</text>'
+          . '<text>' fsXmlEscape(psBody) '</text>'
+          . '</binding></visual><audio silent="true"/></toast>'
+    if (!CToast.flShow(sXml, false))
+        TrayTip(psBody, psTitle, 0x11)
+}
+
 fsXmlEscape(psText) {
     sOut := StrReplace(psText, "&", "&amp;")
     sOut := StrReplace(sOut, "<", "&lt;")
@@ -771,7 +813,7 @@ fAlertFix() {
     sNow := ""
     try sNow := A_Clipboard
     if (sAlertHit = "" || sNow != sAlertClip) {
-        TrayTip(fsLoc("alStale"), sAppName, 0x11)
+        fNotify(sAppName, fsLoc("alStale"))
         return
     }
     sFixed := StrReplace(sAlertClip, sAlertHit, sAlertSafe)
@@ -779,7 +821,7 @@ fAlertFix() {
     fClearAlert()
     lIgnoreClip := true            ; our own clipboard change must not re-trigger the alert
     A_Clipboard := sFixed
-    TrayTip(sMsg, fsLoc("alFixed"), 0x11)   ; info icon, no sound
+    fNotify(fsLoc("alFixed"), sMsg)
 }
 
 ; -----------------------------------------------------------------------------
@@ -807,9 +849,8 @@ class CToast {
     static fRegister() {
         sAumidKey := "HKCU\Software\Classes\AppUserModelId\" CToast.sAppId
         RegWrite(sAppName, "REG_SZ", sAumidKey, "DisplayName")
-        sIcon := A_ScriptDir "\Punysher.ico"
-        if (FileExist(sIcon))
-            RegWrite(sIcon, "REG_SZ", sAumidKey, "IconUri")
+        if (FileExist(sToastLogo))                      ; header icon of every Punysher toast
+            RegWrite(sToastLogo, "REG_SZ", sAumidKey, "IconUri")
         sCommand := A_IsCompiled
             ? '"' A_ScriptFullPath '" "%1"'
             : '"' A_AhkPath '" "' A_ScriptFullPath '" "%1"'
@@ -819,8 +860,10 @@ class CToast {
         RegWrite(sCommand, "REG_SZ", sProtoKey "\shell\open\command")
     }
 
-    ; Shows the toast; false when Windows will not show it (caller falls back to the popup).
-    static flShow(psXml) {
+    ; Shows the toast; false when Windows will not show it (caller falls back).
+    ;   plAlert - true: it is THE alert (replaces the previous one, kept so it can be taken down);
+    ;             false: a plain info toast that leaves the alert alone.
+    static flShow(psXml, plAlert := true) {
         try {
             oXml := CToast.foActivate("Windows.Data.Xml.Dom.XmlDocument")
             oXmlIo := ComObjQuery(oXml, "{6CD0E74E-EE65-4489-9EBF-CA43E87BA637}")   ; IXmlDocumentIO
@@ -842,9 +885,11 @@ class CToast {
             ComCall(8, oNotifier, "Int*", &iSetting := 0)                            ; get_Setting
             if (iSetting != 0)                                                       ; 0 = Enabled
                 return false
-            CToast.fHideLast()                                                       ; one alert at a time
+            if (plAlert)
+                CToast.fHideLast()                                                   ; one alert at a time
             ComCall(6, oNotifier, "Ptr", oToast)                                     ; Show
-            CToast.oLastToast := oToast, CToast.oLastNotifier := oNotifier
+            if (plAlert)
+                CToast.oLastToast := oToast, CToast.oLastNotifier := oNotifier
             return true
         } catch {
             return false
@@ -1251,6 +1296,7 @@ fInit() {
         ExitApp()
     Persistent(true)
     fCreateIpcWindow()
+    fPrepareToastLogo()
     try CToast.fRegister()
     if (!A_IsCompiled && FileExist(A_ScriptDir "\Punysher.ico"))
         TraySetIcon(A_ScriptDir "\Punysher.ico")
@@ -1260,7 +1306,7 @@ fInit() {
     if (sAction = "open")
         fShowMain()             ; started by a toast while not running
     else
-        TrayTip(fsLoc("trayTipRun"), sAppName, 0x1)
+        fNotify(sAppName, fsLoc("trayTipRun"))
 }
 
 fInit()
