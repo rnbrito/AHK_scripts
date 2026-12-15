@@ -60,6 +60,8 @@
 ;                         toast (notifications off). #SingleInstance Off with
 ;                         own logic: a "punysher:" start hands the action to the
 ;                         running instance; a plain second start replaces it.
+;                         Detection also splits URLs (/ \ ? # @ = & |), so the
+;                         host of "https://xn--...com/path" is found by itself.
 ;    1.0.1 (2026-12-15) - fix compile error "Unexpected reserved word" (variable
 ;                         iN = the `in` operator); all names brought into the
 ;                         naming convention (no single letters, no PUNY_*).
@@ -484,7 +486,8 @@ fsOpInspect(psInput) {
 ; Return the first clipboard token that looks like a spoofed domain, else "".
 fsDetectSuspicious(psText) {
     oDeconfuse := foDeconfuse()
-    sNorm := RegExReplace(psText, "[\s,;:<>()\[\]{}" . Chr(34) . "']+", "`n")
+    ; separators also cut URLs into host parts ("https://xn--x.com/login?a=b" -> "xn--x.com")
+    sNorm := RegExReplace(psText, "[\s,;:<>()\[\]{}/\\?#@=&|" . Chr(34) . "']+", "`n")
     for iPos, sTok in StrSplit(sNorm, "`n") {
         if (sTok = "")
             continue
