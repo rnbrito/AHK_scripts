@@ -46,6 +46,8 @@
 ;                         Opening the window no longer pastes any clipboard
 ;                         text: only a Punycode / look-alike domain found in the
 ;                         clipboard is put in the input box (and inspected).
+;                         Input text turns red while it holds a Punycode or
+;                         look-alike domain (checked as you type), black otherwise.
 ;                         Alerts and messages: one own Punysher popup (white
 ;                         box at the bottom-right, above the taskbar, no focus
 ;                         steal, cop icon 32 px top-right) instead of TrayTip /
@@ -824,6 +826,7 @@ fBuildGui() {
     oInputLbl := oGui.AddText("x10 y10 w300 h18")
     oGui.SetFont("s10", "Consolas")                  ; fixed font: look-alike letters easier to compare
     oInputEdit := oGui.AddEdit("x10 y30 w620 h" iInputH " +Multi +WantReturn -VScroll")
+    oInputEdit.OnEvent("Change", (*) => SetTimer(fUpdateInputColor, -250))   ; recolor after a short typing pause
     oGui.SetFont("s9", "Segoe UI")
 
     aActionBtns := []
@@ -881,6 +884,7 @@ fShowMain() {
         oInputEdit.Value := sHit
         oResultEdit.Value := fsOpInspect(sHit)
     }
+    fUpdateInputColor()
     if (!lGuiShown) {
         oGui.Show("w660 h440")
         lGuiShown := true
@@ -891,6 +895,21 @@ fShowMain() {
     if (sHit != "")
         fSelectInInput(sHit)
     fSetStatus(sHit != "" ? fsLoc("yes") : fsLoc("ready"))
+}
+
+; Input text red while it holds a Punycode / look-alike domain (whole text, not only that
+; part), default black otherwise. Called on typing (debounced) and after the script sets it.
+fUpdateInputColor() {
+    global oInputEdit
+    static lIsRed := false
+    if (!oInputEdit)
+        return
+    sText := oInputEdit.Value
+    lSuspicious := (sText != "" && StrLen(sText) <= 20000 && fsDetectSuspicious(sText) != "")
+    if (lSuspicious = lIsRed)
+        return
+    lIsRed := lSuspicious
+    oInputEdit.SetFont(lIsRed ? "cC00000" : "cDefault")
 }
 
 fSelectInInput(psSub) {
@@ -939,6 +958,7 @@ fClear() {
     global oInputEdit, oResultEdit
     oInputEdit.Value := ""
     oResultEdit.Value := ""
+    fUpdateInputColor()
     fSetStatus(fsLoc("ready"))
 }
 
