@@ -191,7 +191,8 @@ oTexts := Map(
     "rpClipNow",   ["The clipboard now holds the corrected text.", "A área de transferência agora tem o texto corrigido."],
     "rpDomains",   ["Spoofed domains ({1})", "Domínios adulterados ({1})"],
     "rpOdd",       ["Odd letters:", "Letras estranhas:"],
-    "rpCopiedAs",  ["Copied as:", "Copiado como:"],
+    "rpPuny",      ["Punycode:", "Punycode:"],
+    "rpReadable",  ["Shows as:", "Aparece como:"],
     "rpFixedTo",   ["Replaced by:", "Trocado por:"],
     "rpOrig",      ["Original text (as copied)", "Texto original (como foi copiado)"],
     "rpFixedText", ["Corrected text (now in the clipboard)", "Texto corrigido (agora na área de transferência)"],
@@ -962,11 +963,11 @@ fsWriteReport(psOrig, psFixed, paHits, psSource) {
     sText .= fsUnder(Format(fsLoc("rpDomains"), paHits.Length), "-")
     for iPos, sOneHit in paHits {
         sUni := fsToUnicode(sOneHit)
-        sPuny := fsToPunycode(sUni)
-        sText .= iPos ". " sUni (sPuny != sUni ? "  (" sPuny ")" : "") "`r`n"
+        sText .= iPos ". " sOneHit "`r`n"
         if (sUni != sOneHit)
-            sText .= "   " fsField(fsLoc("rpCopiedAs"), sOneHit)
+            sText .= "   " fsField(fsLoc("rpReadable"), sUni)
         sText .= "   " fsField(fsLoc("rpOdd"), fsOddCodes(sUni, true))
+        sText .= "   " fsField(fsLoc("rpPuny"), fsToPunycode(sUni))
         sText .= "   " fsField(fsLoc("rpFixedTo"), fsSafeText(sOneHit)) "`r`n"
     }
     sText .= fsUnder(fsLoc("rpOrig"), "-") StrReplace(StrReplace(psOrig, "`r`n", "`n"), "`n", "`r`n") "`r`n`r`n"
