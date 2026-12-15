@@ -49,6 +49,11 @@
 ;                         Input text turns red while it shows a readable
 ;                         look-alike domain (not for "xn--", already visible),
 ;                         black otherwise; typing shows the Inspect report live.
+;                         Opening from an alert puts the WHOLE copied text in the
+;                         box (the domain may be in the middle), selects the
+;                         domain and flashes it readable <-> Punycode twice so
+;                         the user sees where it is; the alert says when only
+;                         that part of a longer text would be replaced.
 ;                         Long domains in the popups are broken into lines (max 4,
 ;                         then "…"), never running under the cop icon, now
 ;                         48 px so the balloon shows the full "xn--#@$%!".
@@ -139,7 +144,9 @@ oTexts := Map(
     "alCopied",    ["Copied:", "Copiado:"],
     "alShows",     ["Shows as:", "Aparece como:"],
     "alSafe",      ["Safe text:", "Texto seguro:"],
-    "alAsk",       ["Replace it in the clipboard with the safe text?", "Trocar na área de transferência pelo texto seguro?"],
+    "alAsk",       ["I found this possibly spoofed domain in what you copied. Replace it with the safe text? (Open Punysher for the details.)", "Achei esse domínio possivelmente falso no que você copiou. Troco pelo texto seguro? (Abra o Punysher para ver os detalhes.)"],
+    "alAskInText", ["I found this possibly spoofed domain inside the text you copied. Replace just that part with the safe text? (Open Punysher to see where it is.)", "Achei esse domínio possivelmente falso dentro do texto que você copiou. Troco só essa parte pelo texto seguro? (Abra o Punysher para ver onde ele está.)"],
+    "flashing",    ["Here it is in the copied text: shown as Punycode and back", "Aqui está ele no texto copiado: mostrado em Punycode e de volta"],
     "alYes",       ["Yes", "Sim"],
     "alStale",     ["The clipboard changed since the alert: nothing replaced.", "A área de transferência mudou desde o alerta: nada foi trocado."],
     "alNo",        ["No", "Não"],
@@ -710,7 +717,9 @@ fShowAlert(psClipText, psHit, psSource := "") {
         aClickables.Push(oAlertGui.AddText("x+4 yp w" iValueW " c606060", psSource))
     }
     if (lCanFix) {
-        aClickables.Push(oAlertGui.AddText("xm y+8 w" iPopupW, fsLoc("alAsk")))
+        ; the domain may sit inside a longer copied text: say that only that part is replaced
+        sAskKey := (Trim(psClipText, " `t`r`n") = psHit) ? "alAsk" : "alAskInText"
+        aClickables.Push(oAlertGui.AddText("xm y+8 w" iPopupW, fsLoc(sAskKey)))
         oYesBtn := oAlertGui.AddButton("xm y+8 w84 h26 Default", fsLoc("alYes"))
         oYesBtn.OnEvent("Click", (*) => fAlertFix())
         oNoBtn := oAlertGui.AddButton("x+6 w84 h26", fsLoc("alNo"))
@@ -844,7 +853,7 @@ lGuiShown := false
 iGuiMargin := 10
 iGuiGap := 6
 iBtnH := 26
-iInputH := 48
+iInputH := 64
 iFooterH := 32          ; bottom button row (button + gap above the status bar)
 iStatusH := 23
 
@@ -860,7 +869,7 @@ fBuildGui() {
     ; positions here are only the starting point: fOnSize places everything
     oInputLbl := oGui.AddText("x10 y10 w300 h18")
     oGui.SetFont("s10", "Consolas")                  ; fixed font: look-alike letters easier to compare
-    oInputEdit := oGui.AddEdit("x10 y30 w620 h" iInputH " +Multi +WantReturn -VScroll")
+    oInputEdit := oGui.AddEdit("x10 y30 w620 h" iInputH " +Multi +WantReturn +VScroll")
     oInputEdit.OnEvent("Change", (*) => SetTimer(fOnInputChange, -250))   ; act after a short typing pause
     oGui.SetFont("s9", "Segoe UI")
 
@@ -904,8 +913,10 @@ fApplyTexts() {
 }
 
 ; Open (build if needed). The input box is filled ONLY when the clipboard holds a Punycode
-; (xn--) or look-alike domain: then just that domain goes in, already inspected. Any other
-; clipboard text is left alone (the box stays as it was, empty on the first open).
+; (xn--) or look-alike domain: then the copied text goes in WHOLE (the domain may sit in the
+; middle of a longer text), the domain is selected, inspected below, and flashed between its
+; readable and Punycode forms (fFlashHit) so the user sees where it is. Any other clipboard
+; text is left alone (the box stays as it was, empty on the first open).
 fShowMain() {
     global oGui, oInputEdit, oResultEdit, lGuiShown
     if (!oGui)
@@ -916,7 +927,7 @@ fShowMain() {
     if (sClip != "" && StrLen(sClip) <= 4000)
         sHit := fsDetectSuspicious(sClip)
     if (sHit != "") {
-        oInputEdit.Value := sHit
+        oInputEdit.Value := sClip
         oResultEdit.Value := fsOpInspect(sHit)
     }
     fUpdateInputColor()
@@ -927,9 +938,58 @@ fShowMain() {
         oGui.Show()          ; keep the size/position the user left it at
     }
     try oInputEdit.Focus()
-    if (sHit != "")
+    if (sHit != "") {
         fSelectInInput(sHit)
-    fSetStatus(sHit != "" ? fsLoc("yes") : fsLoc("ready"))
+        fFlashHit(sHit)
+    } else {
+        fSetStatus(fsLoc("ready"))
+    }
+}
+
+; Shows where the suspicious domain is: swaps it in place to its other form (readable <->
+; Punycode) and back, twice, ~0.7 s each, with the box read-only meanwhile; then the box is
+; released with the original text and the domain selected.
+fFlashHit(psHit) {
+    global oInputEdit
+    static aForms := [], iStep := 0, iStart := 0
+    if (psHit = "") {                                   ; timer tick
+        iStep += 1
+        if (iStep > aForms.Length) {
+            SetTimer(fFlashTick, 0)
+            try {
+                oInputEdit.Opt("-ReadOnly")
+                fUpdateInputColor()
+                fSetStatus(fsLoc("yes"))
+            }
+            return
+        }
+        try {
+            sOld := aForms[iStep = 1 ? aForms.Length : iStep - 1]
+            sNew := aForms[iStep]
+            sText := oInputEdit.Value
+            if (SubStr(sText, iStart, StrLen(sOld)) != sOld)
+                return
+            oInputEdit.Value := SubStr(sText, 1, iStart - 1) sNew SubStr(sText, iStart + StrLen(sOld))
+            SendMessage(0x00B1, iStart - 1, iStart - 1 + StrLen(sNew), oInputEdit)   ; EM_SETSEL
+            SendMessage(0x00B7, 0, 0, oInputEdit)                                    ; EM_SCROLLCARET
+        }
+        return
+    }
+    sOther := InStr(StrLower(psHit), "xn--") ? fsToUnicode(psHit) : fsToPunycode(psHit)
+    iStart := InStr(oInputEdit.Value, psHit, true)
+    if (sOther = psHit || !iStart) {
+        fSetStatus(fsLoc("yes"))
+        return
+    }
+    aForms := [sOther, psHit, sOther, psHit]        ; last one restores the original text
+    iStep := 0
+    oInputEdit.Opt("+ReadOnly")
+    fSetStatus(fsLoc("flashing"))
+    SetTimer(fFlashTick, 700)
+}
+
+fFlashTick() {
+    fFlashHit("")
 }
 
 ; Typing in the input box (debounced): recolor it and show the Inspect report live below.
@@ -960,12 +1020,13 @@ fUpdateInputColor() {
 
 fSelectInInput(psSub) {
     global oInputEdit
-    iPos := InStr(oInputEdit.Value, psSub)
+    iPos := InStr(oInputEdit.Value, psSub, true)
     if (!iPos)
         return
     try {
         oInputEdit.Focus()
         SendMessage(0x00B1, iPos - 1, iPos - 1 + StrLen(psSub), oInputEdit)   ; EM_SETSEL
+        SendMessage(0x00B7, 0, 0, oInputEdit)                                 ; EM_SCROLLCARET
     }
 }
 
