@@ -24,7 +24,8 @@
 ;           Folders are sorted with numbers by value, like Gmail ("9. X"
 ;           before "10. X"), in the tree and in the summary; names that
 ;           start with a symbol (arrows, emoji…) come after all the others,
-;           as in Gmail.
+;           as in Gmail. The load log of 1.1.1 is off unless MboxBrowser.ini
+;           has LoadLog=1 (the loading steps still show in the status bar).
 ;           Only the tree changes: the index is the same as 1.1.1's.
 ;    1.1.1: fixes the hang after indexing and when opening an mbox whose
 ;           index already exists: the count of e-mails without a label
@@ -3184,6 +3185,8 @@ class CLoadLog {
     static sPath := "", iStart := 0, iLast := 0
 
     static fStart(psMbox) {
+        if CSettings.fsRead("LoadLog", "0") != "1"
+            return   ; off unless MboxBrowser.ini has LoadLog=1 under [Settings] (1.2.0)
         if CLoadLog.sPath = "" {
             CLoadLog.sPath := A_ScriptDir "\MboxBrowser-load.log"
             if !CFiles.flFolderWritable(CLoadLog.sPath) {
