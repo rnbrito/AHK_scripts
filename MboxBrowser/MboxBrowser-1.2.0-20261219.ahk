@@ -22,7 +22,9 @@
 ;           ("Category Updates" shown as "Updates", …); then the keywords
 ;           IMAP mail programs leave (IMAP_NonJunk, IMAP_Junk, …) in a row.
 ;           Folders are sorted with numbers by value, like Gmail ("9. X"
-;           before "10. X"), in the tree and in the summary.
+;           before "10. X"), in the tree and in the summary; names that
+;           start with a symbol (arrows, emoji…) come after all the others,
+;           as in Gmail.
 ;           Only the tree changes: the index is the same as 1.1.1's.
 ;    1.1.1: fixes the hang after indexing and when opening an mbox whose
 ;           index already exists: the count of e-mails without a label
@@ -1554,7 +1556,8 @@ class CMboxIndex {
         aKeys := []
         for oChild in aChildren {
             iRank := oChild.HasOwnProp("iRank") ? oChild.iRank : oRank.Has(oChild.sLeaf) ? oRank[oChild.sLeaf] : SubStr(oChild.sLeaf, 1, 9) = "Category " || SubStr(oChild.sLeaf, 1, 10) = "Categoria " ? 100 : 200
-            aKeys.Push(Format("{:03}", iRank) "`t" CMboxIndex.fsNaturalKey(StrLower(oChild.sLeaf)) "`t" A_Index)
+            aKeys.Push(Format("{:03}", iRank) "`t" (CMboxIndex.flStartsWithSymbol(oChild.sLeaf) ? 1 : 0) "`t"
+                . CMboxIndex.fsNaturalKey(StrLower(oChild.sLeaf)) "`t" A_Index)
         }
         sList := ""
         for sKey in aKeys
@@ -1583,6 +1586,17 @@ class CMboxIndex {
             sKey .= A_LoopField
         }
         return sKey (sDigits != "" ? CMboxIndex.fsPadDigits(sDigits) : "")
+    }
+
+    ; True when a name starts with a graphic character beyond ASCII (arrows, emoji, symbols…), not with a
+    ; letter or a digit of any script: Gmail lists such labels after all the others.
+    static flStartsWithSymbol(psName) {
+        if psName = ""
+            return false
+        sFirst := SubStr(psName, 1, 1)
+        if Ord(sFirst) < 128
+            return false
+        return !IsAlpha(sFirst) && !IsDigit(sFirst)
     }
 
     static fsPadDigits(psDigits) => StrLen(psDigits) >= 12 ? psDigits : SubStr("000000000000" psDigits, -12)
