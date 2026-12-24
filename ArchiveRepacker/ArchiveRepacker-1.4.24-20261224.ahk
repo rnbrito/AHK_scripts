@@ -36,6 +36,8 @@
 ;             the target. As in TimestampSync, dates are read and changed on
 ;             the link itself. Recompressing one puts the new archive in the
 ;             place of the link; the target file is never touched.
+;             When the link and its target are both checked, only the target
+;             is recompressed (the link keeps pointing to the old name).
 ;           A link whose target cannot be reached is reported after the scan.
 ;           An online-only target counts as online-only.
 ;    1.4.23: "Group by" always offers the columns the grid shows.
@@ -6067,7 +6069,16 @@ fStartRepack(*) {
     }
     if !flResolveCheckedIso()
         return
-    aJobs := [], oQueuedIds := Map(), oQueuedTargets := Map()
+    aJobs := [], oQueuedIds := Map()
+    oTargets := Map()   ; identity of each real file checked (then of each link's target) -> path of its row
+    for iIndex in faCheckedIndexes() {
+        oRow := oApp.aRows[iIndex]
+        if (!oRow.lListed || oRow.lPending || oRow.lOnlineOnly || flNoRepack(oRow) || foQueryFile(oRow.sPath).lLink)
+            continue
+        oInfo := foLinkInfo(oRow.sPath)
+        if (oInfo.sId != "" && !(oInfo.iLinks > 1 && oOptions.sLinkMode = "skip"))
+            oTargets[oInfo.sId] := oRow.sPath
+    }
     for iIndex in faCheckedIndexes() {
         oRow := oApp.aRows[iIndex]
         if !(oRow.lListed && !oRow.lPending && !oRow.lOnlineOnly) || flNoRepack(oRow)   ; disc images, CAB: never recompressed
@@ -6087,16 +6098,17 @@ fStartRepack(*) {
             }
             oQueuedIds[oRow.sFileId] := oRow.sPath
         }
-        ; a file symlink and its target (or two links to it): recompressed once
-        lLinkRow := foQueryFile(oRow.sPath).lLink
-        sTargetId := lLinkRow ? foLinkTarget(oRow.sPath).sId : oRow.sFileId
-        if (sTargetId != "" && oQueuedTargets.Has(sTargetId) && (lLinkRow || oQueuedTargets[sTargetId].lLink)) {
-            oRow.sJob := ["stjSameFile", fsRelativeToRoot(oQueuedTargets[sTargetId].sPath)]
-            fUpdateGridRow(oRow)
-            continue
+        ; a file symlink whose target, or another link to it, is also checked: recompressed once, the real file first
+        if foQueryFile(oRow.sPath).lLink {
+            sTargetId := foLinkTarget(oRow.sPath).sId
+            if (sTargetId != "" && oTargets.Has(sTargetId)) {
+                oRow.sJob := ["stjSameFile", fsRelativeToRoot(oTargets[sTargetId])]
+                fUpdateGridRow(oRow)
+                continue
+            }
+            if (sTargetId != "")
+                oTargets[sTargetId] := oRow.sPath
         }
-        if (sTargetId != "")
-            oQueuedTargets[sTargetId] := {sPath: oRow.sPath, lLink: lLinkRow}
         aJobs.Push(foNewJob(oRow, oOptions))
     }
     if !aJobs.Length
