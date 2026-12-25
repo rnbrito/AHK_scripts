@@ -20,7 +20,8 @@
 ;            line; the field and the window grow with it, as in FastCopy (10
 ;            lines at most, then it scrolls); "+" picks one more folder. The
 ;            grid gets a "Destination" column with the number and the folder,
-;            only when there is more than one. One destination is finished before the next one starts, and a Windows
+;            only when there is more than one. One destination is
+;            finished before the next one starts, and a Windows
 ;            notification can tell when that happens ("Notify at each
 ;            destination"). The source hash of a file is calculated once and
 ;            used for the next destinations.
@@ -38,7 +39,8 @@
 ;            change them); one undo file for each destination changed.
 ;            Size units and number format moved to the bottom strip, and
 ;            Hardlinks to the line of the dates; the window title is only the
-;            name of the script. Progress on the taskbar, 0 to 100 % for each destination, by the bytes to read.
+;            name of the script. Progress on the taskbar, 0 to 100
+;            % for each destination, by the bytes to read.
 ;    1.18.6: the default exclusion of volume roots is sync.ffs_* (was
 ;            sync.ffs_db).
 ;    1.18.5: the "Consider fractions of a second" option is gone. Dates are
