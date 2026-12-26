@@ -8,6 +8,11 @@
 ;  Version 1.21.1 — 2026-12-26
 ;    1.21.1: short titles for the difference columns: Δsize, Δmod, Δcre, Δattr
 ;            (Δ = source - destination), as the notes used to call them.
+;            "Type" and "Destination" come before the path. The destination has
+;            no number any more and is aligned to the right, next to the path.
+;            New "Show volume name" box above the grid: with more than one
+;            destination, the label of its volume, to the left of the folder.
+;            Messages and the status bar name each destination by its folder.
 ;    1.21.0: new results grid. Size, modified date, created date and attributes
 ;            have three columns each: source | difference | destination. While
 ;            nothing differs in one of them it is a single column, titled
@@ -790,6 +795,8 @@ oStrings := Map(
     "askMissingDst", ["These destination folders were not found:`n`n{}`n`nCompare with the others?", "Estas pastas de destino não foram encontradas:`n`n{}`n`nComparar com as outras?"],
     "perDestination", [" — by destination: {}", " — por destino: {}"],
     "sbChecking", ["Checking content{}: {}/{} files · {} running · {} % · {}/s — {}", "Verificando conteúdo{}: {}/{} arquivos · {} em andamento · {} % · {}/s — {}"],
+    "chkVolume", ["Show volume name", "Mostrar nome do volume"],
+    "colVolume", ["Volume", "Volume"],
     "chkNotify", ["Notify at each destination", "Avisar a cada destino"],
     "notifyTitle", ["Destination {} of {} done", "Destino {} de {} concluído"],
     "notifyRows", ["{} difference(s), {} s.", "{} divergência(s), {} s."],
@@ -802,19 +809,20 @@ oStrings := Map(
     "errJobsSize", ["Invalid `"up to`" size of the jobs: `"{}`" (examples: 100m, 1,5g).", "Tamanho `"até`" das tarefas inválido: `"{}`" (exemplos: 100m, 1,5g)."],
     "btnToggle", ["Toggle selected", "Alternar selecionadas"]
 )
-aColumnKeys := ["colStatus", "colDest", "colPath", "colKind", "colSize", "colSize", "colSize", "colMod", "colMod", "colMod"
+aColumnKeys := ["colStatus", "colKind", "colVolume", "colDest", "colPath", "colSize", "colSize", "colSize", "colMod", "colMod", "colMod"
     , "colCre", "colCre", "colCre", "colAttr", "colAttr", "colAttr", "colContent", "colLinks", "colNotes"]
-iDestColumn := 2          ; destination folder, visible with more than one destination
-iPathColumn := 3
-iKindColumn := 4
+iKindColumn := 2
+iVolumeColumn := 3        ; label of the volume of the destination ("Show volume name")
+iDestColumn := 4          ; destination folder, visible with more than one destination; right next to the path
+iPathColumn := 5
 ; what is compared: three columns each, source | difference | destination (fsColumnTitle, fApplyColumnLayout)
-aDiffGroups := [{sKey: "size", iFirst: 5, sTip: "tipDiffSize"}, {sKey: "mod", iFirst: 8, sTip: "tipDiffTime"}
-    , {sKey: "cre", iFirst: 11, sTip: "tipDiffTime"}, {sKey: "attr", iFirst: 14, sTip: "tipDiffAttr"}]
-iContentColumn := 17
-iLinksColumn := 18
-iNotesColumn := 19
-iColumnIndex := 20        ; hidden column with the result index (survives grid sorting)
-iSortColumn := 21         ; hidden column with the sort key of the size and difference columns (fOnGridColumnClick)
+aDiffGroups := [{sKey: "size", iFirst: 6, sTip: "tipDiffSize"}, {sKey: "mod", iFirst: 9, sTip: "tipDiffTime"}
+    , {sKey: "cre", iFirst: 12, sTip: "tipDiffTime"}, {sKey: "attr", iFirst: 15, sTip: "tipDiffAttr"}]
+iContentColumn := 18
+iLinksColumn := 19
+iNotesColumn := 20
+iColumnIndex := 21        ; hidden column with the result index (survives grid sorting)
+iSortColumn := 22         ; hidden column with the sort key of the size and difference columns (fOnGridColumnClick)
 
 iInstance := fiInstanceNumber()   ; 1 for the first TimestampSync running, 2 for the second...
 sTempList := A_Temp "\TimestampSync_listagem" (iInstance > 1 ? "_" iInstance : "") ".tsv"
@@ -944,6 +952,7 @@ foAddLocalized("Text", "x10 y217", "lblGroup")
 oUi.ddlGroup := oMainWin.AddDropDownList("x+6 y213 w190 r20", [])
 oUi.chkExtras := foAddLocalized("Checkbox", "x+16 y217", "chkExtras")
 oUi.chkMissing := foAddLocalized("Checkbox", "x+16 y217", "chkMissing")
+oUi.chkVolume := foAddLocalized("Checkbox", "x+16 y217 Checked", "chkVolume")   ; column with the volume label
 oUi.btnExportRes := foAddLocalized("Button", "x+16 y212 w130 h25", "btnExportRes")
 
 iGridTopBase := 243, iGridTop := iGridTopBase   ; iGridTop follows the height of the destination field
@@ -954,7 +963,7 @@ aColumnTitles.Push("#", "sort")
 oUi.lv := oMainWin.AddListView("x10 y" iGridTop " w900 h300 Checked Grid +LV0x10000", aColumnTitles)   ; double-buffered
 ; sizes and differences are sorted through a hidden column (fOnGridColumnClick); "Float" sorts 64-bit
 ; values correctly ("Integer" only handles 32-bit numbers, so files over 2 GiB would sort wrong)
-for iColumnNumber, sColumnWidth in [170, 0, 330, 100, "95 Right NoSort", "0 Right NoSort", "0 Right NoSort", 130, "0 Right NoSort", 0, 130, "0 Right NoSort", 0
+for iColumnNumber, sColumnWidth in [170, 100, "0 Right", "0 Right", 330, "95 Right NoSort", "0 Right NoSort", "0 Right NoSort", 130, "0 Right NoSort", 0, 130, "0 Right NoSort", 0
     , 0, 0, 0, 0, "0 Integer", 260, "0 Integer", "0 Float"]
     oUi.lv.ModifyCol(iColumnNumber, sColumnWidth)
 
@@ -1007,6 +1016,7 @@ oUi.btnToggle.OnEvent("Click", fToggleSelectedChecks)
 oUi.btnApply.OnEvent("Click", (*) => fDoApply(false))
 oUi.btnApplyRev.OnEvent("Click", (*) => fDoApply(true))
 oUi.btnExportRes.OnEvent("Click", fDoExportResults)
+oUi.chkVolume.OnEvent("Click", (*) => fApplyColumnLayout())
 oUi.lv.OnEvent("ContextMenu", fResultContextMenu)
 oUi.lv.OnEvent("ColClick", fOnGridColumnClick)
 oUi.lv.OnEvent("ItemCheck", fUpdateButtonStates)
@@ -1204,16 +1214,19 @@ flDateShifted(poGroup) => (poGroup.sKey = "mod" || poGroup.sKey = "cre") && oApp
 ; True when the option of a group of columns is on (the size is always shown).
 flGroupOn(psKey) => psKey = "size" || (psKey = "mod" ? oUi.chkMod : psKey = "cre" ? oUi.chkCre : oUi.chkAttr).Value
 
-; Numbers of the visible columns, from left to right: "Destination" with more than one folder, "Type" when folders
-; are included (without them the rows are files), each group of aDiffGroups while its option is on (three columns
+; Numbers of the visible columns, from left to right: "Type" when folders are included (without them the rows are
+; files), "Volume" (its option) and "Destination" with more than one folder, the path, each group of aDiffGroups while its option is on (three columns
 ; when something differs, else one), "Content check" while its option is on, "Hard links" when a file has several.
 faVisibleColumns() {
     aColumns := [1]
-    if (oApp.oCompareContext && oApp.oCompareContext.aDst.Length > 1)
-        aColumns.Push(iDestColumn)
-    aColumns.Push(iPathColumn)
     if oUi.chkDirs.Value
         aColumns.Push(iKindColumn)
+    if (oApp.oCompareContext && oApp.oCompareContext.aDst.Length > 1) {
+        if oUi.chkVolume.Value
+            aColumns.Push(iVolumeColumn)
+        aColumns.Push(iDestColumn)
+    }
+    aColumns.Push(iPathColumn)
     for oGroup in aDiffGroups
         if flGroupOn(oGroup.sKey) {
             aColumns.Push(oGroup.iFirst)
@@ -1280,10 +1293,10 @@ fApplyColumnLayout(plCount := true) {
                     oUi.lv.Modify(A_Index, "", faRowFields(oResult)*)
     }
     sDateSample := fsFileTimeToText(133000000000000000)   ; full date in the current format
-    oSamples := Map(1, fsLoc("stMod") fsLoc("stHours", "+1"), iLinksColumn, "", iNotesColumn, "", iDestColumn, "", iContentColumn, fsLoc("ctEqualHash", "SHA256")
-        , 5, fsFormatBytes(1047552), 6, "+" fsFormatBytes(1047552), 7, fsFormatBytes(1047552), 8, sDateSample, 9, "+365d 22h 58m", 10, sDateSample
-        , 11, sDateSample, 12, "+365d 22h 58m", 13, sDateSample, 14, "A H", 15, "+A -H", 16, "A H")
-    oLimits := Map(iDestColumn, 280, iContentColumn, 300, iNotesColumn, 600)
+    oSamples := Map(1, fsLoc("stMod") fsLoc("stHours", "+1"), iLinksColumn, "", iNotesColumn, "", iDestColumn, "", iVolumeColumn, "", iContentColumn, fsLoc("ctEqualHash", "SHA256")
+        , 6, fsFormatBytes(1047552), 7, "+" fsFormatBytes(1047552), 8, fsFormatBytes(1047552), 9, sDateSample, 10, "+365d 22h 58m", 11, sDateSample
+        , 12, sDateSample, 13, "+365d 22h 58m", 14, sDateSample, 15, "A H", 16, "+A -H", 17, "A H")
+    oLimits := Map(iVolumeColumn, 200, iDestColumn, 420, iContentColumn, 300, iNotesColumn, 600)
     oVisible := Map()
     for iColumn in faVisibleColumns()
         oVisible[iColumn] := true
@@ -2166,7 +2179,7 @@ fSetBusy(plBusy) {
         CDiskTest.fStop()   ; a drive test would disturb the operation (and the other way round)
     for oControl in [oUi.cbSrc, oUi.edDst, oUi.edDstOne, oUi.btnDstHistory, oUi.btnDstAdd, oUi.btnSrc, oUi.btnSwap, oUi.btnScan, oUi.btnLoad, oUi.btnExport, oUi.btnDst, oUi.btnCompare, oUi.btnAll, oUi.btnNone
                   , oUi.btnDates, oUi.btnApply, oUi.btnApplyRev, oUi.btnExportRes, oUi.chkFollowDir, oUi.chkFollowFile, oUi.chkIgnoreOutside, oUi.chkDirs
-                  , oUi.chkExtras, oUi.chkMissing, oUi.chkMod, oUi.chkCre, oUi.chkAttr, oUi.edShift, oUi.btnShiftHelp, oUi.edExcl, oUi.btnExclMenu, oUi.ddlGroup
+                  , oUi.chkExtras, oUi.chkMissing, oUi.chkVolume, oUi.chkMod, oUi.chkCre, oUi.chkAttr, oUi.edShift, oUi.btnShiftHelp, oUi.edExcl, oUi.btnExclMenu, oUi.ddlGroup
                   , oUi.btnExclHelp, oUi.chkOnline, oUi.chkContent, oUi.ddlHash, oUi.btnAdmin, oUi.ddlLang, oUi.ddlUnits, oUi.ddlNumbers, oUi.ddlHardlinks
                   , oUi.edMinSize, oUi.edMaxSize, oUi.btnMinUp, oUi.btnMinDown, oUi.btnMaxUp, oUi.btnMaxDown, oUi.btnToggle, oUi.btnSizeSwap
                   , oUi.ddlHistory, oUi.ddlJobs, oUi.edJobsMax, oUi.ddlOrder, oUi.btnDiskTest, oUi.chkNotify]
@@ -2221,7 +2234,7 @@ fUpdateButtonStates(*) {
             break   ; one is enough: comparing asks about the missing ones
     oUi.btnCompare.Enabled := lHasListing && lDestination && foReadSizeFilter().lOk && fiShiftSeconds() != ""
     oUi.btnSwap.Enabled := aFolders.Length <= 1
-    oUi.chkNotify.Enabled := aFolders.Length > 1
+    oUi.chkNotify.Enabled := oUi.chkVolume.Enabled := aFolders.Length > 1
     oUi.btnApply.Enabled := oApp.aResults.Length > 0 && fiShiftSeconds() == oApp.oOpts.iShift && oUi.lv.GetNext(0, "C") > 0 && (oUi.chkMod.Value || oUi.chkCre.Value || oUi.chkAttr.Value)
     oUi.btnApplyRev.Enabled := oUi.btnApply.Enabled && oApp.oCompareContext && oApp.oCompareContext.lSrcReachable
     oUi.btnExportRes.Enabled := oUi.lv.GetCount() > 0
@@ -3439,7 +3452,7 @@ fDoCompare(*) {
         lSrcReachable := sSrcRoot != "" && DllCall("GetFileAttributesW", "Str", fsApiPath(sSrcRoot), "UInt") != 0xFFFFFFFF
         aDst := [], iSrcAttrMask := lSrcReachable ? fiAttrMaskOf(sSrcRoot) : iAttrMask
         for sDstRoot in aRoots
-            aDst.Push({iIndex: A_Index, sRoot: sDstRoot, sLong: fsLongPath(sDstRoot), iAttrMask: iSrcAttrMask & fiAttrMaskOf(sDstRoot)
+            aDst.Push({iIndex: A_Index, sRoot: sDstRoot, sLong: fsLongPath(sDstRoot), iAttrMask: iSrcAttrMask & fiAttrMaskOf(sDstRoot), sVolume: fsVolumeLabel(sDstRoot)
                 , sLabel: aRoots.Length > 1 ? fsLoc("destLabel", A_Index, aRoots.Length) : ""})
         oContext := {sSrcRoot: sSrcRoot, lSrcReachable: lSrcReachable, aDst: aDst, iHiddenMissing: 0, aRuleLines: aRuleLines}
         oApp.aCompareCandidates := aCandidates, oApp.oCompareContext := oContext
@@ -3488,7 +3501,7 @@ fDoCompare(*) {
         sPerDest := ""
         if (aDst.Length > 1) {
             for oDest in aDst
-                sPerDest .= (A_Index > 1 ? " · " : "") A_Index ": " fsFormatNumber(fiRowsOf(oDest))
+                sPerDest .= (A_Index > 1 ? " · " : "") oDest.sRoot " = " fsFormatNumber(fiRowsOf(oDest))
             sPerDest := fsLoc("perDestination", sPerDest)
         }
         fSetStatus(fsLoc("compareDone", oApp.lCancel ? fsLoc("canceledTag") : "", iShownCount, iCheckedCount, iExcludedCount
@@ -3549,7 +3562,7 @@ fNotifyEnd() => A_IconHidden := true
 ; Lists the items that exist only in a destination.
 ;   poDest - destination (oCompareContext.aDst); poListedKeys - Map of the relative paths of the listing;
 ;   poRules - foParseRules output; poOpts - foGetOptions output; paErrors - receives the read errors (with the
-;   number of the destination when plSeveral is true); paResults - oApp.aResults.
+;   folder of the destination when plSeveral is true); paResults - oApp.aResults.
 fListExtras(poDest, poListedKeys, poRules, poOpts, paErrors, paResults, plSeveral) {
     aDstRules := poRules.aExclude.Clone(), aScanErrors := []
     if flIsVolumeRoot(poDest.sRoot)   ; volume root as destination: skip system folders
@@ -3557,7 +3570,7 @@ fListExtras(poDest, poListedKeys, poRules, poOpts, paErrors, paResults, plSevera
             aDstRules.Push(foMakeRule(sVolumePattern))
     aDstScanned := faScanTree(poDest.sRoot, poOpts.lFollowDir, poOpts.lFollowFile, aScanErrors, fsLoc("scanningExtras") poDest.sLabel, aDstRules, poOpts.lIncludeOnline, poRules.aInclude, poOpts.lIgnoreOutside)
     for sError in aScanErrors
-        paErrors.Push((plSeveral ? poDest.iIndex ": " : "") sError)
+        paErrors.Push((plSeveral ? poDest.sRoot ": " : "") sError)
     if poRules.aInclude.Length   ; includes apply to destination extras too (exclusions already did)
         aDstScanned := faFilterList(aDstScanned, {aInclude: poRules.aInclude, aExclude: []}, true)
     oOutside := Map(), oOutside.CaseSense := false   ; links ignored in the source, and all under them
@@ -3996,6 +4009,14 @@ fiAttrMaskOf(psRoot) {
     return lOk && !(StrGet(oName) ~= "i)^(NTFS|ReFS)$") ? iAttrMask & ~0x2000 : iAttrMask
 }
 
+; Label of the volume a folder is on; "" when it has none or cannot be read.
+;   psRoot - folder on the volume, without the \\?\ prefix.
+fsVolumeLabel(psRoot) {
+    oLabel := Buffer(2 * 261, 0)
+    lOk := DllCall("GetVolumeInformationW", "Str", fsVolumePath(psRoot), "Ptr", oLabel, "UInt", 261, "Ptr", 0, "Ptr", 0, "Ptr", 0, "Ptr", 0, "UInt", 0)
+    return lOk ? StrGet(oLabel) : ""
+}
+
 ; The attributes that the "Attributes" option copies, as letters (as in the "attrib" command): "R H", "A"...
 fsAttrText(piAttributes) {
     sLetters := ""
@@ -4150,8 +4171,7 @@ faRowFields(poResult) {
         sKindText := fsKindName(oSrcEntry.sKind) " → " fsKindName(oDstEntry.sKind)
     else
         sKindText := fsKindName(oSrcEntry ? oSrcEntry.sKind : oDstEntry.sKind)
-    sDest := (oApp.oCompareContext && oApp.oCompareContext.aDst.Length > 1 ? poResult.oDest.iIndex ": " : "") poResult.oDest.sRoot
-    aFields := [poResult.sStatus, sDest, sRelPath, sKindText
+    aFields := [poResult.sStatus, sKindText, poResult.oDest.sVolume, poResult.oDest.sRoot, sRelPath
         , fsSizeText(oSrcEntry), fsSizeDeltaText(oDelta["size"]), fsSizeText(oDstEntry)
         , oSrcEntry ? fsFileTimeToText(oSrcEntry.tModifiedFiletime) : "", fsDeltaText(oDelta["mod"]), oDstEntry ? fsFileTimeToText(oDstEntry.tModifiedFiletime) : ""
         , oSrcEntry ? fsFileTimeToText(oSrcEntry.tCreatedFiletime) : "", fsDeltaText(oDelta["cre"]), oDstEntry ? fsFileTimeToText(oDstEntry.tCreatedFiletime) : ""
@@ -4667,6 +4687,7 @@ fLoadSettings() {
         try oUi.ddlJobs.Text := IniRead(sSettingsFile, "options", "jobs", "Auto")
         oUi.edJobsMax.Value := IniRead(sSettingsFile, "options", "jobsMax", "100m")
         try oUi.ddlOrder.Value := Integer(IniRead(sSettingsFile, "options", "order", 1))
+        oUi.chkVolume.Value := IniRead(sSettingsFile, "options", "showVolume", "1") != "0"
         oUi.chkNotify.Value := IniRead(sSettingsFile, "options", "notify", "1") != "0"
         try oUi.ddlHistory.Value := Integer(IniRead(sSettingsFile, "options", "historyLimit", 10)) // 10 + 1
         fSetPaths(IniRead(sSettingsFile, "last", "source", ""), StrSplit(IniRead(sSettingsFile, "last", "destination", ""), "|"))
@@ -4686,6 +4707,7 @@ fSaveSettings() {
         IniWrite(oUi.ddlJobs.Value = 1 ? "Auto" : oUi.ddlJobs.Text, sSettingsFile, "options", "jobs")
         IniWrite(oUi.edJobsMax.Value, sSettingsFile, "options", "jobsMax")
         IniWrite(oUi.ddlOrder.Value, sSettingsFile, "options", "order")
+        IniWrite(oUi.chkVolume.Value, sSettingsFile, "options", "showVolume")
         IniWrite(oUi.chkNotify.Value, sSettingsFile, "options", "notify")
         IniWrite(fiHistoryLimit(), sSettingsFile, "options", "historyLimit")
     }
@@ -4739,7 +4761,7 @@ fSaveState(psStateFile) {
     IniWrite(oUi.ddlUnits.Value, psStateFile, "state", "units")
     IniWrite(oUi.ddlNumbers.Value, psStateFile, "state", "numbers")
     IniWrite(oUi.ddlHardlinks.Value, psStateFile, "state", "hardlinks")
-    for sControlName in ["ddlJobs", "edJobsMax", "ddlOrder", "ddlHistory", "chkNotify"]
+    for sControlName in ["ddlJobs", "edJobsMax", "ddlOrder", "ddlHistory", "chkNotify", "chkVolume"]
         IniWrite(oUi.%sControlName%.Value, psStateFile, "state", sControlName)
     IniWrite(oUi.edMinSize.Value, psStateFile, "state", "minSize")
     IniWrite(oUi.edMaxSize.Value, psStateFile, "state", "maxSize")
@@ -4780,7 +4802,7 @@ fRestoreState(psStateFile) {
     oUi.ddlUnits.Value := Integer(IniRead(psStateFile, "state", "units", 1))
     oUi.ddlNumbers.Value := Integer(IniRead(psStateFile, "state", "numbers", 1))
     oUi.ddlHardlinks.Value := Integer(IniRead(psStateFile, "state", "hardlinks", 2))
-    for sControlName in ["ddlJobs", "edJobsMax", "ddlOrder", "ddlHistory", "chkNotify"]
+    for sControlName in ["ddlJobs", "edJobsMax", "ddlOrder", "ddlHistory", "chkNotify", "chkVolume"]
         try oUi.%sControlName%.Value := IniRead(psStateFile, "state", sControlName, oUi.%sControlName%.Value)
     fFillSrcHistory()
     oApp.sUnitStyle := oUi.ddlUnits.Value = 2 ? "si" : "binary"
@@ -4857,7 +4879,7 @@ fDoApply(plReverse) {
             aPerDest[oItem.oResult.oDest.iIndex][iGroup].Push(oItem)
     for iIndex, aGroups in aPerDest
         if (iItems := aGroups[1].Length + aGroups[2].Length)
-            sTargets .= (sTargets = "" ? "" : "`n") (aDst.Length > 1 ? iIndex ": " : "") aDst[iIndex].sRoot (aDst.Length > 1 ? "  (" fsFormatNumber(iItems) ")" : "")
+            sTargets .= (sTargets = "" ? "" : "`n") aDst[iIndex].sRoot (aDst.Length > 1 ? "  (" fsFormatNumber(iItems) ")" : "")
     sWhichDates := fsLoc(lSetModified && lSetCreated ? "whatBoth" : lSetModified ? "whatMod" : "whatCre")
     lSetDates := lSetModified || lSetCreated
     sConfirmText := plReverse ? (lSetDates ? fsLoc("confirmApplyRev", sWhichDates, iTotalItems, sSrcRoot) : fsLoc("confirmApplyRevAttr", iTotalItems, sSrcRoot))
@@ -4987,8 +5009,8 @@ fDoApply(plReverse) {
     sUndoText := "", iUndoFiles := 0
     for sUndoFile in aUndoFiles
         if (sUndoFile != "")
-            iUndoFiles++, sUndoText .= "`n" (plReverse ? "" : A_Index ": ") sUndoFile
-    sUndoText := iUndoFiles > 1 ? fsLoc("undoFiles", sUndoText) : iUndoFiles ? fsLoc("undoSaved", RegExReplace(sUndoText, "^\n(\d+: )?")) : ""
+            iUndoFiles++, sUndoText .= "`n" (plReverse || aDst.Length = 1 ? "" : aDst[A_Index].sRoot "  →  ") sUndoFile, sLastUndo := sUndoFile
+    sUndoText := iUndoFiles > 1 ? fsLoc("undoFiles", sUndoText) : iUndoFiles ? fsLoc("undoSaved", sLastUndo) : ""
     MsgBox(StrReplace(sSummary, "   ", "`n") sUndoText, fsLoc("appTitle"), iFailedCount ? "Icon!" : "Iconi")
 }
 
@@ -5016,7 +5038,7 @@ fsReverseConflicts(paGroups, plSetModified, plSetCreated, plSetAttributes, poOpt
                 continue
             oConflicts[sRel] := true
             if (oConflicts.Count <= 5)
-                sExamples .= (oConflicts.Count > 1 ? "`n" : "") sRel "  (" oOther.oDest.iIndex ", " oResult.oDest.iIndex ")"
+                sExamples .= (oConflicts.Count > 1 ? "`n" : "") sRel "  (" oOther.oDest.sRoot ", " oResult.oDest.sRoot ")"
         }
     return oConflicts.Count ? fsLoc("revConflict", oConflicts.Count, sExamples) : ""
 }
