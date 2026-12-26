@@ -4193,29 +4193,29 @@ faRowFields(poResult) {
 ;   poListView - the grid; piParam - pointer to an NMLVCUSTOMDRAW structure.
 ; Returns the custom-draw flags expected by the ListView for each drawing stage.
 fOnGridCustomDraw(poListView, piParam) {
-    static iStripeColor := fiStripeColor(), lStriped := false
+    static iStripeColor := fiStripeColor()
     iDrawStage := NumGet(piParam, 24, "UInt")              ; NMCUSTOMDRAW.dwDrawStage (after the 24-byte NMHDR)
     if (iDrawStage = 0x1)                                   ; CDDS_PREPAINT: ask for one notification per row
         return 0x20                                         ; CDRF_NOTIFYITEMDRAW
-    if (iDrawStage = 0x10001) {                             ; CDDS_ITEMPREPAINT
+    if (iDrawStage = 0x10001 || iDrawStage = 0x10002) {     ; CDDS_ITEMPREPAINT, CDDS_ITEMPOSTPAINT
         iRow := NumGet(piParam, 56, "UPtr")                 ; NMCUSTOMDRAW.dwItemSpec = row index (0-based, on screen)
         lSelected := SendMessage(0x102C, iRow, 0x2, poListView)   ; LVM_GETITEMSTATE, LVIS_SELECTED
         ; position on screen: the item index, or its position inside its group in group view
-        if (lStriped := (oApp.oStripes.Count ? oApp.oStripes.Get(iRow, false) : Mod(iRow, 2) = 1) && !lSelected)
-            NumPut("UInt", iStripeColor, piParam, 84)       ; NMLVCUSTOMDRAW.clrTextBk
-        return 0x2 | 0x20                                   ; CDRF_NEWFONT: use the changed colors; CDRF_NOTIFYSUBITEMDRAW
-    }
-    if (iDrawStage = 0x30001 || iDrawStage = 0x30002) {     ; one cell, before (CDDS_ITEMPREPAINT | CDDS_SUBITEM) or after
-        iColumn := NumGet(piParam, 88, "Int") + 1           ; NMLVCUSTOMDRAW.iSubItem
-        lPathCell := iColumn = iPathColumn || iColumn = iDestColumn
-        if (iDrawStage = 0x30002) {
-            if lPathCell
-                fDrawPathCell(poListView, NumGet(piParam, 32, "Ptr"), NumGet(piParam, 56, "UPtr"), iColumn, lStriped ? iStripeColor : DllCall("GetSysColor", "Int", 5, "UInt"))
+        lStriped := (oApp.oStripes.Count ? oApp.oStripes.Get(iRow, false) : Mod(iRow, 2) = 1) && !lSelected
+        if (iDrawStage = 0x10002) {
+            iBackColor := lStriped ? iStripeColor : DllCall("GetSysColor", "Int", 5, "UInt"), iTextColor := 8   ; COLOR_WINDOW, COLOR_WINDOWTEXT
+            if lSelected {   ; as the grid paints it: COLOR_HIGHLIGHT, or COLOR_BTNFACE while the focus is elsewhere
+                lFocused := DllCall("GetFocus", "Ptr") = poListView.Hwnd
+                iBackColor := DllCall("GetSysColor", "Int", lFocused ? 13 : 15, "UInt"), iTextColor := lFocused ? 14 : 18
+            }
+            iTextColor := DllCall("GetSysColor", "Int", iTextColor, "UInt")
+            for iColumn in [iDestColumn, iPathColumn]
+                fDrawPathCell(poListView, NumGet(piParam, 32, "Ptr"), iRow, iColumn, iBackColor, iTextColor)
             return 0
         }
         if lStriped
-            NumPut("UInt", iStripeColor, piParam, 84)
-        return 0x2 | (lPathCell ? 0x10 : 0)                 ; CDRF_NOTIFYPOSTPAINT
+            NumPut("UInt", iStripeColor, piParam, 84)       ; NMLVCUSTOMDRAW.clrTextBk
+        return 0x2 | 0x10                                   ; CDRF_NEWFONT: use the changed colors; CDRF_NOTIFYPOSTPAINT
     }
     return 0                                                ; CDRF_DODEFAULT
 }
@@ -4223,51 +4223,29 @@ fOnGridCustomDraw(poListView, piParam) {
 ; Draws a path that does not fit its cell again, cut in the middle: over what the grid has just drawn (cut at the
 ; end).
 ;   poListView - the grid; phDc - its device context; piRow - 0-based row; piColumn - 1-based column;
-;   piBackColor - color of the row while it is not selected.
-fDrawPathCell(poListView, phDc, piRow, piColumn, piBackColor) {
+;   piBackColor/piTextColor - colors of the row.
+fDrawPathCell(poListView, phDc, piRow, piColumn, piBackColor, piTextColor) {
     static oWidths := Map()   ; width of each column when it was last drawn
-    sText := poListView.GetText(piRow + 1, piColumn)
     oRect := Buffer(16, 0), NumPut("Int", 0, "Int", piColumn - 1, oRect)   ; in: LVIR_BOUNDS, column
-    if (sText = "" || !SendMessage(0x1038, piRow, oRect, poListView))      ; LVM_GETSUBITEMRECT
+    if !SendMessage(0x1038, piRow, oRect, poListView)                      ; LVM_GETSUBITEMRECT
         return
     iLeft := NumGet(oRect, 0, "Int"), iTop := NumGet(oRect, 4, "Int"), iRight := NumGet(oRect, 8, "Int"), iBottom := NumGet(oRect, 12, "Int")
+    if (iRight - iLeft < 16 || iRight <= 0 || (sText := poListView.GetText(piRow + 1, piColumn)) = "")   ; hidden, or scrolled out
+        return
     if (oWidths.Get(piColumn, 0) != iRight - iLeft)   ; column resized: the grid repaints only a part of it, the cut may move
         oWidths[piColumn] := iRight - iLeft, DllCall("InvalidateRect", "Ptr", poListView.Hwnd, "Ptr", 0, "Int", 0)
     hOldFont := DllCall("SelectObject", "Ptr", phDc, "Ptr", SendMessage(0x31, 0, 0, poListView), "Ptr")   ; WM_GETFONT
     sShown := fsEllipsisMiddle(phDc, sText, iRight - iLeft - 12)   ; 6 px on each side, as the grid leaves
     if (sShown != sText) {
-        NumPut("Int", iLeft + 1, "Int", iTop, "Int", iRight - 1, "Int", iBottom - 1, oRect)   ; inside the grid lines
-        iTextColor := fiFillCell(poListView, phDc, piRow, oRect, piBackColor)
-        iOldColor := DllCall("SetTextColor", "Ptr", phDc, "UInt", iTextColor, "UInt"), iOldMode := DllCall("SetBkMode", "Ptr", phDc, "Int", 1)
+        NumPut("Int", iLeft + 1, "Int", iTop + 1, "Int", iRight - 1, "Int", iBottom - 1, oRect)   ; inside the lines
+        hBrush := DllCall("CreateSolidBrush", "UInt", piBackColor, "Ptr")
+        DllCall("FillRect", "Ptr", phDc, "Ptr", oRect, "Ptr", hBrush), DllCall("DeleteObject", "Ptr", hBrush)
+        iOldColor := DllCall("SetTextColor", "Ptr", phDc, "UInt", piTextColor, "UInt"), iOldMode := DllCall("SetBkMode", "Ptr", phDc, "Int", 1)
         NumPut("Int", iLeft + 6, "Int", iTop, "Int", iRight - 4, "Int", iBottom, oRect)
         DllCall("DrawTextW", "Ptr", phDc, "Str", sShown, "Int", -1, "Ptr", oRect, "UInt", 0x824)   ; SINGLELINE | VCENTER | NOPREFIX
         DllCall("SetTextColor", "Ptr", phDc, "UInt", iOldColor), DllCall("SetBkMode", "Ptr", phDc, "Int", iOldMode)
     }
     DllCall("SelectObject", "Ptr", phDc, "Ptr", hOldFont, "Ptr")
-}
-
-; Paints the background of a cell as the grid does: the color of the row and, over it, the selection and the row under
-; the mouse, from the theme of the grid. Returns the color for the text.
-;   poListView - the grid; phDc - its device context; piRow - 0-based row; poCellRect - RECT of the cell;
-;   piBackColor - color of the row while it is not selected.
-fiFillCell(poListView, phDc, piRow, poCellRect, piBackColor) {
-    static hTheme := DllCall("uxtheme\OpenThemeData", "Ptr", poListView.Hwnd, "Str", "ListView", "Ptr")
-    lSelected := SendMessage(0x102C, piRow, 0x2, poListView)          ; LVM_GETITEMSTATE, LVIS_SELECTED
-    lHot := SendMessage(0x103D, 0, 0, poListView) << 32 >> 32 = piRow   ; LVM_GETHOTITEM
-    lFocused := DllCall("GetFocus", "Ptr") = poListView.Hwnd
-    iText := 8                                                        ; COLOR_WINDOWTEXT
-    if (lSelected && !hTheme)                                         ; COLOR_HIGHLIGHT, or COLOR_BTNFACE without the focus
-        piBackColor := DllCall("GetSysColor", "Int", lFocused ? 13 : 15, "UInt"), iText := lFocused ? 14 : 18
-    hBrush := DllCall("CreateSolidBrush", "UInt", piBackColor, "Ptr")
-    DllCall("FillRect", "Ptr", phDc, "Ptr", poCellRect, "Ptr", hBrush), DllCall("DeleteObject", "Ptr", hBrush)
-    if (hTheme && (lSelected || lHot)) {
-        oRowRect := Buffer(16, 0)
-        SendMessage(0x100E, piRow, oRowRect, poListView)              ; LVM_GETITEMRECT, LVIR_BOUNDS
-        ; LVP_LISTITEM; states: hot, selected, selected without the focus, selected and hot
-        iState := !lSelected ? 2 : lHot ? 6 : lFocused ? 3 : 5
-        DllCall("uxtheme\DrawThemeBackground", "Ptr", hTheme, "Ptr", phDc, "Int", 1, "Int", iState, "Ptr", oRowRect, "Ptr", poCellRect)
-    }
-    return DllCall("GetSysColor", "Int", iText, "UInt")
 }
 
 ; A path cut right before its last part ("folder\sub…\file.txt") to fit a width, like the "path_ellipsis" of Everything:
