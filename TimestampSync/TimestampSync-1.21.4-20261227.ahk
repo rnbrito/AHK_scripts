@@ -1357,9 +1357,9 @@ fApplyColumnLayout(plCount := true) {
         fApplyGrouping()
 }
 
-; Centers the titles of the difference columns in the header alone: their values stay aligned to the right, except
-; in the attributes, whose columns are centered as a whole. Done after each layout, as ModifyCol aligns title and
-; content together.
+; Centers the titles of the difference columns in the header. Done after each layout, as ModifyCol aligns title and
+; content together. Windows then centers the values too, whatever the alignment of the column: fDrawCell puts them back
+; to the right, except in the attributes, whose columns are centered as a whole.
 fCenterDeltaTitles() {
     oItem := Buffer(72, 0), NumPut("UInt", 0x4, oItem)   ; HDITEMW, HDI_FORMAT
     for oGroup in aDiffGroups {
@@ -4231,8 +4231,9 @@ faRowFields(poResult) {
     return aFields
 }
 
-; Grid custom draw (NM_CUSTOMDRAW): draws the paths that do not fit cut in the middle (fDrawPathCell), and paints every other row with a background slightly darker than the
-; system window color, making long lists easier to read. Rows are striped by their position on screen,
+; Grid custom draw (NM_CUSTOMDRAW): draws again the cells that the grid cannot draw as wanted (fDrawCell: paths that do
+; not fit, values of the differences), and paints every other row with a background slightly darker than the system
+; window color, making long lists easier to read. Rows are striped by their position on screen,
 ; so sorting keeps the alternation; selected rows keep the normal system highlight.
 ;   poListView - the grid; piParam - pointer to an NMLVCUSTOMDRAW structure.
 ; Returns the custom-draw flags expected by the ListView for each drawing stage.
@@ -4253,8 +4254,12 @@ fOnGridCustomDraw(poListView, piParam) {
                 iBackColor := DllCall("GetSysColor", "Int", lFocused ? 13 : 15, "UInt"), iTextColor := lFocused ? 14 : 18
             }
             iTextColor := DllCall("GetSysColor", "Int", iTextColor, "UInt")
+            hDc := NumGet(piParam, 32, "Ptr")   ; NMCUSTOMDRAW.hdc
             for iColumn in [iDestColumn, iPathColumn]
-                fDrawPathCell(poListView, NumGet(piParam, 32, "Ptr"), iRow, iColumn, iBackColor, iTextColor)
+                fDrawCell(poListView, hDc, iRow, iColumn, iBackColor, iTextColor)
+            for oGroup in aDiffGroups
+                if (oGroup.sKey != "attr")   ; centered as a whole: the grid does it
+                    fDrawCell(poListView, hDc, iRow, oGroup.iFirst + 1, iBackColor, iTextColor, true)
             return 0
         }
         if lStriped
@@ -4264,11 +4269,11 @@ fOnGridCustomDraw(poListView, piParam) {
     return 0                                                ; CDRF_DODEFAULT
 }
 
-; Draws a path that does not fit its cell again, cut in the middle: over what the grid has just drawn (cut at the
-; end).
+; Draws a cell again, over what the grid has just drawn: a path that does not fit, cut in the middle (the grid cuts it
+; at the end), or a value aligned to the right under a centered title (the grid aligns both alike).
 ;   poListView - the grid; phDc - its device context; piRow - 0-based row; piColumn - 1-based column;
-;   piBackColor/piTextColor - colors of the row.
-fDrawPathCell(poListView, phDc, piRow, piColumn, piBackColor, piTextColor) {
+;   piBackColor/piTextColor - colors of the row; plRight - a value to the right, instead of a path.
+fDrawCell(poListView, phDc, piRow, piColumn, piBackColor, piTextColor, plRight := false) {
     static oWidths := Map()   ; width of each column when it was last drawn
     oRect := Buffer(16, 0), NumPut("Int", 0, "Int", piColumn - 1, oRect)   ; in: LVIR_BOUNDS, column
     if !SendMessage(0x1038, piRow, oRect, poListView)                      ; LVM_GETSUBITEMRECT
@@ -4279,14 +4284,15 @@ fDrawPathCell(poListView, phDc, piRow, piColumn, piBackColor, piTextColor) {
     if (oWidths.Get(piColumn, 0) != iRight - iLeft)   ; column resized: the grid repaints only a part of it, the cut may move
         oWidths[piColumn] := iRight - iLeft, DllCall("InvalidateRect", "Ptr", poListView.Hwnd, "Ptr", 0, "Int", 0)
     hOldFont := DllCall("SelectObject", "Ptr", phDc, "Ptr", SendMessage(0x31, 0, 0, poListView), "Ptr")   ; WM_GETFONT
-    sShown := fsEllipsisMiddle(phDc, sText, iRight - iLeft - 12)   ; 6 px on each side, as the grid leaves
-    if (sShown != sText) {
+    sShown := plRight ? sText : fsEllipsisMiddle(phDc, sText, iRight - iLeft - 12)   ; 6 px on each side, as the grid leaves
+    if (plRight || sShown != sText) {
         NumPut("Int", iLeft + 1, "Int", iTop + 1, "Int", iRight - 1, "Int", iBottom - 1, oRect)   ; inside the lines
         hBrush := DllCall("CreateSolidBrush", "UInt", piBackColor, "Ptr")
         DllCall("FillRect", "Ptr", phDc, "Ptr", oRect, "Ptr", hBrush), DllCall("DeleteObject", "Ptr", hBrush)
         iOldColor := DllCall("SetTextColor", "Ptr", phDc, "UInt", piTextColor, "UInt"), iOldMode := DllCall("SetBkMode", "Ptr", phDc, "Int", 1)
-        NumPut("Int", iLeft + 6, "Int", iTop, "Int", iRight - 4, "Int", iBottom, oRect)
-        DllCall("DrawTextW", "Ptr", phDc, "Str", sShown, "Int", -1, "Ptr", oRect, "UInt", 0x824)   ; SINGLELINE | VCENTER | NOPREFIX
+        NumPut("Int", iLeft + 6, "Int", iTop, "Int", iRight - (plRight ? 6 : 4), "Int", iBottom, oRect)
+        ; SINGLELINE | VCENTER | NOPREFIX; and RIGHT | END_ELLIPSIS
+        DllCall("DrawTextW", "Ptr", phDc, "Str", sShown, "Int", -1, "Ptr", oRect, "UInt", plRight ? 0x8826 : 0x824)
         DllCall("SetTextColor", "Ptr", phDc, "UInt", iOldColor), DllCall("SetBkMode", "Ptr", phDc, "Int", iOldMode)
     }
     DllCall("SelectObject", "Ptr", phDc, "Ptr", hOldFont, "Ptr")
