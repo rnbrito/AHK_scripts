@@ -10,7 +10,8 @@
 ;            last normal size and position, as in ArchiveRepacker (INI section
 ;            [window]). A position that is no longer on any monitor is ignored,
 ;            and a window larger than the screen is reduced to fit it. A second
-;            window opens a little below and to the right of the first one.
+;            window opens a little below and to the right of the first one
+;            (not when maximized).
 ;    1.21.4: the columns of the attributes are centered, title and content, and
 ;            so are the titles of the difference columns (Δsize, Δmod, Δcre,
 ;            Δattr). The columns of the dates and of the attributes are always
@@ -425,7 +426,7 @@ sAppVersion := "1.21.5"       ; keep in step with the "Version" line of the head
 sAppDate := "2026-12-27"
 ;  Properties of the .exe (its "Details" tab). Version and date come from the two lines above; only the time is typed.
 ;  A comma inside a value is written `, — hence U_File, U_From and U_To: names and paths with their commas escaped.
-;@Ahk2Exe-Let U_DateTime = %A_PriorLine~U)^.*"(.*)".*$~$1% 08:51:00-03:00   ; date of the version, ISO 8601 with offset
+;@Ahk2Exe-Let U_DateTime = %A_PriorLine~U)^.*"(.*)".*$~$1% 08:59:00-03:00   ; date of the version, ISO 8601 with offset
 ;@Ahk2Exe-Let U_File = %A_ScriptName~,~``````,%
 ;@Ahk2Exe-SetProductName TimestampSync
 ;@Ahk2Exe-SetDescription Copies file dates between two folder trees [EN`, PT-BR] %U_DateTime%
@@ -4897,7 +4898,7 @@ fRestoreWindowPlacement() {
             iLeft := NumGet(oInfo, 20, "Int"), iRight := NumGet(oInfo, 28, "Int")
         if (iBottom - iTop > NumGet(oInfo, 32, "Int") - NumGet(oInfo, 24, "Int") + 16)
             iTop := NumGet(oInfo, 24, "Int"), iBottom := NumGet(oInfo, 32, "Int")
-        iShift := fiFreeShift(iLeft, iTop)
+        iShift := lMaximized ? 0 : fiFreeShift(iLeft, iTop)
         oApp.iPlacedShift := iShift, oApp.iPlacedLeft := iLeft + iShift, oApp.iPlacedTop := iTop + iShift
         NumPut("Int", iLeft + iShift, "Int", iTop + iShift, "Int", iRight + iShift, "Int", iBottom + iShift, oPlacement, 28)
     }
@@ -4910,14 +4911,15 @@ fRestoreWindowPlacement() {
 }
 
 ; Distance, in pixels to the right and down, at which a window does not cover another TimestampSync window exactly:
-; 0 when none is at that position.
+; 0 when none is at that position (a maximized one does not count).
 fiFreeShift(piLeft, piTop) {
     for sArgument in A_Args
         if (sArgument = "/restore")   ; restarted as administrator: takes the place of the window that is closing
             return 0
     oTaken := Map()
     for hWnd in WinGetList(fsLoc("appTitle") " ahk_class AutoHotkeyGUI")
-        if (hWnd != oMainWin.Hwnd && InStr(WinGetTitle(hWnd), fsLoc("appTitle")) = 1 && (oPlacement := foWindowPlacement(hWnd)))
+        if (hWnd != oMainWin.Hwnd && InStr(WinGetTitle(hWnd), fsLoc("appTitle")) = 1 && (oPlacement := foWindowPlacement(hWnd))
+            && NumGet(oPlacement, 8, "UInt") != 3)   ; SW_SHOWMAXIMIZED
             oTaken[NumGet(oPlacement, 28, "Int") "," NumGet(oPlacement, 32, "Int")] := true
     iShift := 0
     while (iShift < 300 && oTaken.Has(piLeft + iShift "," piTop + iShift))
