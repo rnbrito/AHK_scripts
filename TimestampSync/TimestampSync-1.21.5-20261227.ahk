@@ -17,7 +17,7 @@
 ;            Δattr). The columns of the dates and of the attributes are always
 ;            shown: while its option is off, a group is only information, it
 ;            does not count in the comparison, in the status or when applying.
-;            Shorter titles: "attribs", "(src)", "(dest)" and "(src = dest)".
+;            Shorter titles: "Attribs", "(src)", "(dest)" and "(src = dest)".
 ;    1.21.3: the .exe has its properties filled in (Details tab): description
 ;            with the languages and the date and time of the version, product,
 ;            version, internal and original names, language. Its modified date is
@@ -536,7 +536,7 @@ oStrings := Map(
     "colSize", ["Size", "Tamanho"],
     "colMod", ["Modified", "Modificação"],
     "colCre", ["Created", "Criação"],
-    "colAttr", ["attribs", "atribs"],
+    "colAttr", ["Attribs", "Atribs"],
     "partSource", ["(src)", "(orig)"],
     "delta_size", ["Δsize", "Δtam"],
     "delta_mod", ["Δmod", "Δmod"],
