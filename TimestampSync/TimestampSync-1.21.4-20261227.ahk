@@ -11,7 +11,7 @@
 ;            Δattr). The columns of the dates and of the attributes are always
 ;            shown: while its option is off, a group is only information, it
 ;            does not count in the comparison, in the status or when applying.
-;            Shorter titles: "attribs" and "(src)", as in "Size (src)".
+;            Shorter titles: "attribs", "(src)", "(dest)" and "(src = dest)".
 ;    1.21.3: the .exe has its properties filled in (Details tab): description
 ;            with the languages and the date and time of the version, product,
 ;            version, internal and original names, language. Its modified date is
@@ -531,14 +531,14 @@ oStrings := Map(
     "colMod", ["Modified", "Modificação"],
     "colCre", ["Created", "Criação"],
     "colAttr", ["attribs", "atribs"],
-    "partSource", ["(src)", "(orig.)"],
+    "partSource", ["(src)", "(orig)"],
     "delta_size", ["Δsize", "Δtam"],
     "delta_mod", ["Δmod", "Δmod"],
     "delta_cre", ["Δcre", "Δcri"],
     "delta_attr", ["Δattr", "Δatr"],
     "deltaShift", ["(with offset)", "(com offset)"],
-    "partDest", ["(dest.)", "(dest.)"],
-    "partSame", ["(src = dest.)", "(orig. = dest.)"],
+    "partDest", ["(dest)", "(dest)"],
+    "partSame", ["(src = dest)", "(orig = dest)"],
     "tipDiffTime", ["Source minus destination: negative when the destination is newer.`nEmpty = no difference.", "Origem menos destino: negativo quando o destino é mais novo.`nVazio = sem diferença."],
     "tipDiffShift", ["Source plus the time offset, minus destination: negative when the destination is newer than expected.`nEmpty = no difference.", "Origem mais o offset de tempo, menos destino: negativo quando o destino é mais novo que o esperado.`nVazio = sem diferença."],
     "tipDiffSize", ["Source minus destination: negative when the destination is larger.`nEmpty = no difference.", "Origem menos destino: negativo quando o destino é maior.`nVazio = sem diferença."],
@@ -1221,7 +1221,7 @@ fApplyLanguage() {
 }
 
 ; Title of a grid column in the current language. The columns of aDiffGroups depend on what the grid holds
-; (oApp.oGroupMode): "Size (src)", "Δsize", "Size (dest.)"; one column "Size (src = dest.)" when
+; (oApp.oGroupMode): "Size (src)", "Δsize", "Size (dest)"; one column "Size (src = dest)" when
 ; nothing differs; only "Size" when there is nothing to compare (empty grid, or items of one side only).
 ;   piColumn - 1-based column number.
 fsColumnTitle(piColumn) {
