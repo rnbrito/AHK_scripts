@@ -8,10 +8,9 @@
 ;  Version 1.21.5 — 2026-12-27
 ;    1.21.5: the window opens as it was last closed: maximized or not, and its
 ;            last normal size and position, as in ArchiveRepacker (INI section
-;            [window]). Also when restarted as administrator. A position that is
-;            no longer on any monitor is ignored, and a window larger than the
-;            screen is reduced to fit it. A second window opens a little below
-;            and to the right of the first one.
+;            [window]). A position that is no longer on any monitor is ignored,
+;            and a window larger than the screen is reduced to fit it. A second
+;            window opens a little below and to the right of the first one.
 ;    1.21.4: the columns of the attributes are centered, title and content, and
 ;            so are the titles of the difference columns (Δsize, Δmod, Δcre,
 ;            Δattr). The columns of the dates and of the attributes are always
@@ -4791,7 +4790,7 @@ fRelaunchAdmin(*) {
     for sFolder in faDstFolders()
         sPathArguments .= ' /dst ' fsQuoteArgument(sFolder)
     sScriptCommand := A_IsCompiled ? fsQuoteArgument(A_ScriptFullPath) : fsQuoteArgument(A_AhkPath) " " fsQuoteArgument(A_ScriptFullPath)
-    fSaveSettings()   ; before the new window reads them
+    fSaveSettings()   ; the new window may read them before this one closes
     try Run("*RunAs " sScriptCommand sPathArguments " /restore " fsQuoteArgument(sStateFile))
     catch {
         fSetStatus(fsLoc("elevationCanceled"))
@@ -4845,7 +4844,7 @@ fSaveSettings() {
         IniWrite(oUi.chkVolume.Value, sSettingsFile, "options", "showVolume")
         IniWrite(oUi.chkNotify.Value, sSettingsFile, "options", "notify")
         IniWrite(fiHistoryLimit(), sSettingsFile, "options", "historyLimit")
-        fSaveWindowPlacement(sSettingsFile)
+        fSaveWindowPlacement()
     }
 }
 
@@ -4857,8 +4856,7 @@ foWindowPlacement(phWnd) {
 
 ; Saves the main window's state (maximized or not) and its normal (restored) rectangle, read with
 ; GetWindowPlacement so the size before maximizing is kept. Nothing is saved before the window is shown.
-;   psIniFile - the settings, or the state file of the restart as administrator.
-fSaveWindowPlacement(psIniFile) {
+fSaveWindowPlacement() {
     if (!DllCall("IsWindowVisible", "Ptr", oMainWin.Hwnd) || !(oPlacement := foWindowPlacement(oMainWin.Hwnd)))
         return
     iFlags := NumGet(oPlacement, 4, "UInt"), iShowCmd := NumGet(oPlacement, 8, "UInt")
@@ -4867,21 +4865,17 @@ fSaveWindowPlacement(psIniFile) {
     iLeft := NumGet(oPlacement, 28, "Int"), iTop := NumGet(oPlacement, 32, "Int")
     ; opened aside from another window and not moved since: without it, or each time would add up
     iShift := iLeft = oApp.iPlacedLeft && iTop = oApp.iPlacedTop ? oApp.iPlacedShift : 0
-    IniWrite(lMaximized ? 1 : 0, psIniFile, "window", "maximized")
-    IniWrite(iLeft - iShift "," iTop - iShift "," NumGet(oPlacement, 36, "Int") - iShift "," NumGet(oPlacement, 40, "Int") - iShift, psIniFile, "window", "rect")
-    IniWrite(oApp.iDstGrown, psIniFile, "window", "grown")   ; part of the height that the destination field added
+    IniWrite(lMaximized ? 1 : 0, sSettingsFile, "window", "maximized")
+    IniWrite(iLeft - iShift "," iTop - iShift "," NumGet(oPlacement, 36, "Int") - iShift "," NumGet(oPlacement, 40, "Int") - iShift, sSettingsFile, "window", "rect")
+    IniWrite(oApp.iDstGrown, sSettingsFile, "window", "grown")   ; part of the height that the destination field added
 }
 
-; Shows the main window (created hidden at the default size) as it was last closed, or as it was before the
-; restart as administrator. The saved normal rectangle is used only when its title bar still falls on a monitor
-; and it is not tiny; otherwise the default size stays, centered.
+; Shows the main window (created hidden at the default size) as it was last closed. The saved normal rectangle is
+; used only when its title bar still falls on a monitor and it is not tiny; otherwise the default size stays,
+; centered.
 fRestoreWindowPlacement() {
-    sIniFile := sSettingsFile, lRestart := false
-    for sArgument in A_Args
-        if (sArgument = "/restore" && A_Index < A_Args.Length && IniRead(A_Args[A_Index + 1], "window", "rect", "") != "")
-            sIniFile := A_Args[A_Index + 1], lRestart := true
-    lMaximized := IniRead(sIniFile, "window", "maximized", 0) = "1"
-    aRect := StrSplit(IniRead(sIniFile, "window", "rect", ""), ",", " ")
+    lMaximized := IniRead(sSettingsFile, "window", "maximized", 0) = "1"
+    aRect := StrSplit(IniRead(sSettingsFile, "window", "rect", ""), ",", " ")
     oPlacement := foWindowPlacement(oMainWin.Hwnd), lValid := oPlacement && aRect.Length = 4
     for sValue in aRect
         lValid := lValid && IsInteger(sValue)
@@ -4895,7 +4889,7 @@ fRestoreWindowPlacement() {
         lValid := hMonitor != 0
     }
     if lValid {
-        if IsInteger(sGrown := IniRead(sIniFile, "window", "grown", 0))
+        if IsInteger(sGrown := IniRead(sSettingsFile, "window", "grown", 0))
             oApp.iDstGrown := Max(0, Integer(sGrown))
         ; larger than the screen, as when it was saved on another one: fits it (16: the invisible borders)
         oInfo := Buffer(40, 0), NumPut("UInt", 40, oInfo), DllCall("GetMonitorInfoW", "Ptr", hMonitor, "Ptr", oInfo)   ; MONITORINFO: rcWork
@@ -4903,7 +4897,7 @@ fRestoreWindowPlacement() {
             iLeft := NumGet(oInfo, 20, "Int"), iRight := NumGet(oInfo, 28, "Int")
         if (iBottom - iTop > NumGet(oInfo, 32, "Int") - NumGet(oInfo, 24, "Int") + 16)
             iTop := NumGet(oInfo, 24, "Int"), iBottom := NumGet(oInfo, 32, "Int")
-        iShift := lRestart ? 0 : fiFreeShift(iLeft, iTop)   ; a restart takes the place of the window that is closing
+        iShift := fiFreeShift(iLeft, iTop)
         oApp.iPlacedShift := iShift, oApp.iPlacedLeft := iLeft + iShift, oApp.iPlacedTop := iTop + iShift
         NumPut("Int", iLeft + iShift, "Int", iTop + iShift, "Int", iRight + iShift, "Int", iBottom + iShift, oPlacement, 28)
     }
@@ -4918,6 +4912,9 @@ fRestoreWindowPlacement() {
 ; Distance, in pixels to the right and down, at which a window does not cover another TimestampSync window exactly:
 ; 0 when none is at that position.
 fiFreeShift(piLeft, piTop) {
+    for sArgument in A_Args
+        if (sArgument = "/restore")   ; restarted as administrator: takes the place of the window that is closing
+            return 0
     oTaken := Map()
     for hWnd in WinGetList(fsLoc("appTitle") " ahk_class AutoHotkeyGUI")
         if (hWnd != oMainWin.Hwnd && InStr(WinGetTitle(hWnd), fsLoc("appTitle")) = 1 && (oPlacement := foWindowPlacement(hWnd)))
@@ -4980,7 +4977,6 @@ fSaveState(psStateFile) {
         IniWrite(oUi.%sControlName%.Value, psStateFile, "state", sControlName)
     IniWrite(oUi.edMinSize.Value, psStateFile, "state", "minSize")
     IniWrite(oUi.edMaxSize.Value, psStateFile, "state", "maxSize")
-    fSaveWindowPlacement(psStateFile)
     if (oApp.aList.Length) {
         sListingFile := RegExReplace(psStateFile, "\.ini$") ".tsv"
         fSaveListing(sListingFile, oApp.aList, oApp.oMeta)
