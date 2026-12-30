@@ -7,7 +7,7 @@
 ;
 ;  Version 1.21.8 — 2026-12-30
 ;    1.21.8: tells when there is a newer version. At start it reads one small
-;           file of its public GitHub repository (0_latest-version.txt, with
+;           file of its public GitHub repository (__latest-version.txt, with
 ;           something like 1.21.8-20261230), without holding the window. When
 ;           that version is newer, the number in the status bar turns red.
 ;           The tooltip of the number gets a second line with the latest
@@ -6982,7 +6982,7 @@ class CDiskTest {
 ; ===========================================================================
 ;  CLatestVersion — is there a newer version in the public repository?
 ; ===========================================================================
-; Latest version of a script, read once from its folder in the public repository: 0_latest-version.txt holds the suffix
+; Latest version of a script, read once from its folder in the public repository: __latest-version.txt holds the suffix
 ; of the newest file name, "1.21.8-20261230". The request is asynchronous (the window never waits) and every failure is
 ; silent. The request carries only the address of the file. GitHub may answer with a copy up to 5 minutes old.
 ; Same class in every script: copy it as it is.
@@ -6999,7 +6999,7 @@ class CLatestVersion {
         this.fPollBound := ObjBindMethod(this, "fPoll")
         try {
             this.oRequest := ComObject("WinHttp.WinHttpRequest.5.1")
-            this.oRequest.Open("GET", this.sBaseUrl psFolder "/0_latest-version.txt", true)
+            this.oRequest.Open("GET", this.sBaseUrl psFolder "/__latest-version.txt", true)
             this.oRequest.SetTimeouts(10000, 10000, 10000, 10000)
             this.oRequest.Send()
         } catch {
